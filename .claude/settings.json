@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm install *)",
+      "Bash(npm query *)",
+      "Bash(grep -E '^\\(react|vite|tailwindcss|magic-string|frex-plugin\\)$')",
+      "Bash(npm run *)",
+      "Bash(curl -s -o /dev/null -w \"root: %{http_code}\\\\n\" \"http://127.0.0.1:5199/\")",
+      "Bash(curl -s -i \"http://127.0.0.1:5199/src/Modal.tsx\")",
+      "Bash(npx vite *)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" \"http://127.0.0.1:5199/\")",
+      "Bash(curl -s \"http://127.0.0.1:5199/src/Modal.tsx\")",
+      "Bash(python -)",
+      "Bash(npm test *)",
+      "Bash(npm i *)",
+      "Bash(node -e \"const m=require\\('./.output/chrome-mv3/manifest.json'\\);console.log\\(JSON.stringify\\(m.content_scripts,null,1\\)\\)\")",
+      "Bash(node verify-dom.mjs)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(node -e ' *)",
+      "Bash(node \"C:/Users/MUSTAN~1/AppData/Local/Temp/claude/c--Users-Mustansir-Desktop-Programs-FREX/301f1660-5c64-448a-a1a5-f8612dc7316b/scratchpad/fix_cli_esc.mjs\")",
+      "Bash(sed -i \"s/^export {\\\\n  applyEdits,/&/\" packages/frex-daemon/src/index.ts)",
+      "Bash(sed -i \"s/^  shouldAcceptFuzzy,$/  shouldAcceptFuzzy,\\\\n  fuzzyScores,/\" packages/frex-daemon/src/index.ts)",
+      "Bash(node --test packages/frex-daemon/test/patcher.test.mjs)",
+      "Bash(node --test packages/frex-daemon/test/journal.test.mjs)",
+      "Bash(node scripts/verify-routeb.mjs)",
+      "Bash(git -C fixtures/broken-app diff --stat -- src/Modal.tsx)",
+      "Bash(grep -c \"^.frex$\")",
+      "Bash(node \"C:/Users/MUSTAN~1/AppData/Local/Temp/claude/c--Users-Mustansir-Desktop-Programs-FREX/301f1660-5c64-448a-a1a5-f8612dc7316b/scratchpad/debug_served.mjs\")",
+      "Bash(node \"C:/Users/MUSTAN~1/AppData/Local/Temp/claude/c--Users-Mustansir-Desktop-Programs-FREX/301f1660-5c64-448a-a1a5-f8612dc7316b/scratchpad/debug_served2.mjs\")",
+      "Bash(rm -rf fixtures/broken-app/.frex/backups fixtures/broken-app/.frex/journal.jsonl)"
+    ]
+  }
+}

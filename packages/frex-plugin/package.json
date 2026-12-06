@@ -1,0 +1,33 @@
+{
+  "name": "frex-plugin",
+  "version": "0.0.0",
+  "description": "Vite plugin that annotates JSX elements with source-location attributes for FREX.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.28.0",
+    "@babel/traverse": "^7.28.0",
+    "magic-string": "^0.30.17"
+  },
+  "devDependencies": {
+    "@types/babel__traverse": "^7.20.6",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0"
+  },
+  "peerDependencies": {
+    "vite": ">=5"
+  }
+}

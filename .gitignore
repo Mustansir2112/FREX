@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.frex/
+*.log
+/docs
+/.claude
+# WXT
+.output/
+.wxt/
+
+# Environment secrets
+.env
+.env.*

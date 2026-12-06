@@ -1,0 +1,24 @@
+{
+  "name": "frex",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "fixtures/*",
+    "frex_UI"
+  ],
+  "scripts": {
+    "fixture": "npm run dev -w broken-app",
+    "build:plugin": "npm run build -w frex-plugin",
+    "test:plugin": "npm run test -w frex-plugin",
+    "build:shared": "npm run build -w frex-shared",
+    "build:all": "npm run build -w frex-shared && npm run build -w frex-plugin && npm run build -w frex-daemon",
+    "test": "npm run test -w frex-plugin && npm run test -w frex-daemon && npm run test -w frex-extension && npm run verify -w broken-app && npm run verify:pairing && npm run verify:routeb",
+    "ext": "npm run dev -w frex-extension",
+    "daemon": "node packages/frex-daemon/dist/cli.js --root fixtures/broken-app",
+    "verify:pairing": "node scripts/verify-pairing.mjs",
+    "smoke:live": "node scripts/smoke-live.mjs",
+    "verify:routeb": "node scripts/verify-routeb.mjs"
+  }
+}
