@@ -70,14 +70,16 @@ export function FrexRoot({ picker }: Props) {
   );
 
   const decide = useCallback(
-    (type: 'accept' | 'reject' | 'discard') => {
+    (type: 'preview' | 'accept' | 'reject' | 'discard') => {
       if (session.phase !== 'proposed') return;
       const requestId = newRequestId();
       dispatch({ type, requestId });
       const frame =
-        type === 'accept'
-          ? { id: requestId, t: 'turn.accept', sessionId: session.sessionId, turnId: session.turnId }
-          : { id: requestId, t: 'turn.reject', sessionId: session.sessionId, turnId: type === 'discard' ? '*' : session.turnId };
+        type === 'preview'
+          ? { id: requestId, t: 'turn.preview', sessionId: session.sessionId, turnId: session.turnId }
+          : type === 'accept'
+            ? { id: requestId, t: 'turn.accept', sessionId: session.sessionId, turnId: session.turnId }
+            : { id: requestId, t: 'turn.reject', sessionId: session.sessionId, turnId: type === 'discard' ? '*' : session.turnId };
       void sendFrame(frame).then((ok) => {
         if (!ok) dispatch({ type: 'transport-lost' });
       });
@@ -137,6 +139,7 @@ export function FrexRoot({ picker }: Props) {
           onScopeChange={(scope) => dispatch({ type: 'set-scope', scope })}
           onRefine={() => dispatch({ type: 'refine' })}
           onDismiss={onDismiss}
+          onPreview={() => decide('preview')}
           onAccept={() => decide('accept')}
           onReject={() => decide('reject')}
           onDiscard={() => decide('discard')}

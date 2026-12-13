@@ -8,13 +8,14 @@ export { RecordedProvider, type Recording } from './providers/recorded.js';
 export { AnthropicProvider, buildAnthropicMessages } from './providers/anthropic.js';
 export { OpenAICompatibleProvider, buildOpenAIMessages } from './providers/openai-compatible.js';
 export { PriorityChainProvider, type ChainEntry } from './providers/priority-chain.js';
+export { DemoProvider } from './providers/demo.js';
 export { createProviderChain } from './providers/factory.js';
 export { buildComponentContext, findComponentUsages, resolveComponentDefinition, type ComponentContext } from './context/index.js';
-export { ProviderError, toPatch, EMPTY_USAGE, type Provider, type PatchRequest } from './providers/types.js';
+export { ProviderError, toPatch, EMPTY_USAGE, type CanonicalTurn, type Provider, type PatchRequest } from './providers/types.js';
 export { createDaemon, newId, type Daemon, type DaemonOptions } from './server.js';
 export { mintToken, checkToken, checkOrigin, checkHost, gate, type GateResult } from './security.js';
 export { jail, isInsideJail, JailViolation, ALLOWED_EXTENSIONS } from './fsjail.js';
-export { resolve, reanchor, type ResolveResult, type ResolveTier } from './resolver.js';
+export { resolve, reanchor, type ResolveResult, type ResolveTier, type ResolveMethod, type ResolveConfidence } from './resolver.js';
 export {
   sniff,
   sniffWithSources,
@@ -38,6 +39,7 @@ export {
 export {
   applyEdits,
   applyMultiFileEdits,
+  validatePatchedSyntax,
   shouldAcceptFuzzy,
   fuzzyScores,
   normalizeWithMap,

@@ -19,7 +19,7 @@ export function App() {
       </section>
 
       {/* Features Grid */}
-      <section className="py-20 bg-indigo-300">
+      <section className="py-20 bg-indigo-300 ring-2 ring-indigo-500">
         <div className="container mx-auto px-6">
           <h2 className="text-4xl font-bold text-center text-gray-900 mb-12">Features Designed for Success</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">

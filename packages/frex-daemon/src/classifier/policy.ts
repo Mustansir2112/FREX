@@ -23,11 +23,12 @@ export function classify(facts: DiffFacts): Route {
     return 'B';
   }
 
-  // 2. AST structural triggers: any change to logic, modules, or tree layout
+  // 2. AST structural or logic triggers: any change to logic, modules, expressions, or tree layout
   if (
     facts.importsChanged ||
     facts.hooksChanged ||
     facts.treeShapeChanged ||
+    facts.logicOrStructureChanged ||
     facts.newIdentifiers.length > 0
   ) {
     return 'B';

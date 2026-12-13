@@ -33,6 +33,28 @@ export const ALLOWED_EXTENSIONS = new Set([
 /** Directories that are never writable even with an allowed extension. */
 const DENIED_SEGMENTS = new Set(['.git', 'node_modules', '.frex']);
 
+/**
+ * Executable tooling configs inside the project root that must never be
+ * modified by LLM-driven patches unless explicitly opened via allowAnyExtension reads.
+ */
+const DENIED_WRITE_CONFIGS = new Set([
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'vite.config.cjs',
+  'vitest.config.ts',
+  'vitest.config.js',
+  'webpack.config.js',
+  'webpack.config.cjs',
+  'next.config.js',
+  'next.config.mjs',
+  'tailwind.config.js',
+  'tailwind.config.ts',
+  'tailwind.config.cjs',
+  'eslint.config.js',
+  'eslint.config.mjs',
+]);
+
 export type JailOptions = {
   /** Skip the extension allowlist. Only for reads of config files by the sniffer. */
   allowAnyExtension?: boolean;
@@ -104,6 +126,9 @@ export function jail(root: string, requested: unknown, opts: JailOptions = {}): 
 
   if (!opts.allowAnyExtension && !ALLOWED_EXTENSIONS.has(path.extname(canonical).toLowerCase())) {
     throw new JailViolation(`extension not allowed: ${path.extname(canonical) || '(none)'}`, requested);
+  }
+  if (!opts.allowAnyExtension && DENIED_WRITE_CONFIGS.has(path.basename(canonical).toLowerCase())) {
+    throw new JailViolation(`build/tooling configuration is read-only: ${path.basename(canonical)}`, requested);
   }
 
   return canonical;

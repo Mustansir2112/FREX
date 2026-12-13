@@ -25,6 +25,7 @@ type Props = {
   onScopeChange: (scope: EditScope) => void;
   onRefine: () => void;
   onDismiss: () => void;
+  onPreview: () => void;
   onAccept: () => void;
   onReject: () => void;
   onDiscard: () => void;
@@ -36,6 +37,7 @@ export function CommandBar({
   onScopeChange,
   onRefine,
   onDismiss,
+  onPreview,
   onAccept,
   onReject,
   onDiscard,
@@ -226,6 +228,7 @@ export function CommandBar({
         <ActionFooter
           state={state}
           onRefine={onRefine}
+          onPreview={onPreview}
           onAccept={onAccept}
           onReject={onReject}
           onDiscard={onDiscard}

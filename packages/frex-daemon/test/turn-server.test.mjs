@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { WebSocket } from 'ws';
-import { createDaemon, mintToken, RecordedProvider } from '../dist/index.js';
+import { createDaemon, DemoProvider, mintToken, RecordedProvider } from '../dist/index.js';
 import { collectJsxElements } from 'frex-plugin';
 
 const TOKEN = mintToken();
@@ -86,6 +86,8 @@ async function openSession(daemon) {
 
 const submit = (ws, sessionId, prompt = 'right-align', id = 't') =>
   collect(ws, { v: 1, id, t: 'turn.submit', sessionId, prompt }, ['turn.done', 'error']);
+const preview = (ws, sessionId, turnId) =>
+  collect(ws, { v: 1, id: 'p', t: 'turn.preview', sessionId, turnId }, ['preview.disk', 'error']);
 const accept = (ws, sessionId, turnId) =>
   collect(ws, { v: 1, id: 'a', t: 'turn.accept', sessionId, turnId }, ['turn.committed', 'error']);
 const reject = (ws, sessionId, turnId) =>
@@ -105,17 +107,25 @@ describe('without an API key', () => {
   });
 });
 
-describe('Route B — write, then accept or reject', () => {
-  test('a turn writes the patch to disk and announces it', async () => {
+describe('Route B — review first, then authorize preview, then accept or reject', () => {
+  test('turn.submit leaves disk UNCHANGED; explicit turn.preview writes and announces it', async () => {
     const { daemon, file } = await setup([{ toolInput: PATCH() }]);
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
 
-    assert.deepEqual(frames.map((f) => f.t), ['turn.patch', 'preview.disk', 'turn.done']);
-    const disk = frames.find((f) => f.t === 'preview.disk');
+    assert.deepEqual(frames.map((f) => f.t), ['turn.patch', 'turn.done']);
+    assert.equal(fs.readFileSync(file, 'utf8'), MODAL, 'disk must stay untouched before turn.preview');
+
+    const { turnId } = frames.find((f) => f.t === 'turn.patch');
+    const [disk] = await preview(ws, sessionId, turnId);
+    assert.equal(disk.t, 'preview.disk');
     assert.deepEqual(disk.files, ['src/Modal.tsx']);
     assert.deepEqual(disk.tiers, [1]);
     assert.match(fs.readFileSync(file, 'utf8'), /justify-end/);
+
+    // Duplicate turn.preview is idempotent and does not error or double-write
+    const [dup] = await preview(ws, sessionId, turnId);
+    assert.equal(dup.t, 'preview.disk');
     ws.close();
   });
 
@@ -124,6 +134,7 @@ describe('Route B — write, then accept or reject', () => {
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
     const { turnId } = frames.find((f) => f.t === 'turn.patch');
+    await preview(ws, sessionId, turnId);
 
     const [res] = await reject(ws, sessionId, turnId);
     assert.equal(res.t, 'turn.reverted');
@@ -136,6 +147,7 @@ describe('Route B — write, then accept or reject', () => {
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
     const { turnId } = frames.find((f) => f.t === 'turn.patch');
+    await preview(ws, sessionId, turnId);
 
     const [res] = await accept(ws, sessionId, turnId);
     assert.equal(res.t, 'turn.committed');
@@ -149,6 +161,7 @@ describe('Route B — write, then accept or reject', () => {
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
     const { turnId } = frames.find((f) => f.t === 'turn.patch');
+    await preview(ws, sessionId, turnId);
 
     fs.appendFileSync(file, '// the developer kept working\n');
     const [res] = await reject(ws, sessionId, turnId);
@@ -166,7 +179,9 @@ describe('Route B — write, then accept or reject', () => {
     const { ws, sessionId } = await openSession(daemon);
 
     const t1 = (await submit(ws, sessionId, 'add gap', 'a')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t1);
     const t2 = (await submit(ws, sessionId, 'bigger', 'b')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t2);
     assert.match(fs.readFileSync(file, 'utf8'), /gap-4/);
 
     // The older preview may not jump the queue.
@@ -185,7 +200,8 @@ describe('Route B — write, then accept or reject', () => {
       { toolInput: PATCH('<footer className="flex gap-2">', '<footer className="flex gap-4">') },
     ]);
     const { ws, sessionId } = await openSession(daemon);
-    await submit(ws, sessionId, 'add gap', 'a');
+    const t1 = (await submit(ws, sessionId, 'add gap', 'a')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t1);
     await submit(ws, sessionId, 'bigger', 'b');
 
     // Turn 2's search text only exists in the patched file. Without the
@@ -197,21 +213,20 @@ describe('Route B — write, then accept or reject', () => {
   });
 
   test('the current file is not re-sent when the model has already seen it', async () => {
-    // Turn 2 is shown the file because turn 1 wrote it, then turn 2 is
-    // reverted — putting the file back to exactly what turn 2 was shown. Turn
-    // 3 has nothing new to show, and re-embedding it would add a full file
-    // copy per turn for the rest of the session.
     const { daemon, rec } = await setup([
       { toolInput: PATCH('<footer className="flex">', '<footer className="flex gap-2">') },
       { toolInput: PATCH('<footer className="flex gap-2">', '<footer className="flex gap-4">') },
       { toolInput: PATCH('<footer className="flex gap-2">', '<footer className="flex gap-2 pt-2">') },
     ]);
     const { ws, sessionId } = await openSession(daemon);
-    await submit(ws, sessionId, 'add gap', 'a');
+    const t1 = (await submit(ws, sessionId, 'add gap', 'a')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t1);
     const two = await submit(ws, sessionId, 'bigger', 'b');
+    const t2 = two.find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t2);
     assert.match(rec.calls[1].blocks.turnBlock, /<current_file/, 'turn 2 saw the file change');
 
-    await reject(ws, sessionId, two.find((f) => f.t === 'turn.patch').turnId);
+    await reject(ws, sessionId, t2);
     await submit(ws, sessionId, 'padding too', 'c');
     assert.doesNotMatch(rec.calls[2].blocks.turnBlock, /<current_file/, 'turn 3 had nothing new to show');
     ws.close();
@@ -221,26 +236,64 @@ describe('Route B — write, then accept or reject', () => {
     const { daemon, rec } = await setup([{ toolInput: PATCH() }, { toolInput: PATCH() }]);
     const { ws, sessionId } = await openSession(daemon);
     const t1 = (await submit(ws, sessionId, 'x', 'a')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t1);
     await reject(ws, sessionId, t1);
     await submit(ws, sessionId, 'try again', 'b');
     assert.match(rec.calls[1].blocks.turnBlock, /rejected and has been reverted/);
     ws.close();
   });
 
-  test('the write is REFUSED if the file changed while the model was thinking', async () => {
-    // Hold the recorded response until after we edit the file.
-    const { daemon, file, rec } = await setup([{ toolInput: PATCH() }]);
-    const original = rec.proposePatch.bind(rec);
-    rec.proposePatch = async (req, h) => {
-      fs.writeFileSync(file, MODAL.replace('Cancel', 'Cancel (edited mid-turn)'));
-      return original(req, h);
-    };
+  test('the write is REFUSED if the file changed while the model was thinking or reviewing', async () => {
+    const { daemon, file } = await setup([{ toolInput: PATCH() }]);
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
-    const err = frames.find((f) => f.t === 'error');
-    assert.equal(err.code, 'FILE_CHANGED');
-    assert.match(fs.readFileSync(file, 'utf8'), /edited mid-turn/);
+    const { turnId } = frames.find((f) => f.t === 'turn.patch');
+
+    // Developer edits the file during review BEFORE authorizing turn.preview
+    fs.writeFileSync(file, MODAL.replace('Cancel', 'Cancel (edited during review)'));
+    const [res] = await preview(ws, sessionId, turnId);
+    assert.equal(res.code, 'FILE_CHANGED');
+    assert.match(fs.readFileSync(file, 'utf8'), /edited during review/);
     assert.ok(!fs.readFileSync(file, 'utf8').includes('justify-end'));
+    ws.close();
+  });
+
+  test('turn lease fences out stale concurrent turn even if provider ignores abort', async () => {
+    const { daemon, rec } = await setup([
+      { toolInput: PATCH('<footer className="flex">', '<footer className="stale-1">') },
+      { toolInput: PATCH('<footer className="flex">', '<footer className="fresh-2">') },
+    ]);
+    let releaseFirst;
+    const firstGate = new Promise((r) => {
+      releaseFirst = r;
+    });
+    const orig = rec.proposePatch.bind(rec);
+    let callN = 0;
+    rec.proposePatch = async (req, h) => {
+      const idx = callN++;
+      const res = await orig(req, h);
+      if (idx === 0) {
+        // Ignore req.signal intentionally to simulate a non-cooperative SDK resolving late
+        await firstGate;
+      }
+      return res;
+    };
+
+    const { ws, sessionId } = await openSession(daemon);
+    const seenPatches = [];
+    ws.on('message', (raw) => {
+      const f = JSON.parse(String(raw));
+      if (f.t === 'turn.patch') seenPatches.push(f.patch.edits[0].replace);
+    });
+
+    ws.send(JSON.stringify({ v: 1, id: 't1', t: 'turn.submit', sessionId, prompt: 'first' }));
+    await new Promise((r) => setTimeout(r, 20));
+    const t2Frames = await submit(ws, sessionId, 'second', 't2');
+    assert.ok(t2Frames.some((f) => f.t === 'turn.patch'));
+    releaseFirst();
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.deepEqual(seenPatches, ['<footer className="fresh-2">']);
     ws.close();
   });
 });
@@ -253,7 +306,8 @@ describe('unmatched patches', () => {
     ]);
     const { ws, sessionId } = await openSession(daemon);
     const frames = await submit(ws, sessionId);
-    assert.ok(frames.some((f) => f.t === 'preview.disk'));
+    const { turnId } = frames.find((f) => f.t === 'turn.patch');
+    await preview(ws, sessionId, turnId);
     assert.match(rec.calls[1].blocks.turnBlock, /previous_attempt_failed/);
     assert.match(rec.calls[1].blocks.turnBlock, /footer className="nope"/);
     assert.match(fs.readFileSync(file, 'utf8'), /justify-end/);
@@ -278,7 +332,8 @@ describe('orphans', () => {
   test('hello warns about unreviewed changes left by a previous run', async () => {
     const { daemon, root } = await setup([{ toolInput: PATCH() }]);
     const { ws, sessionId } = await openSession(daemon);
-    await submit(ws, sessionId);
+    const frames = await submit(ws, sessionId);
+    await preview(ws, sessionId, frames.find((f) => f.t === 'turn.patch').turnId);
     ws.close();
 
     // A new daemon on the same project = a restart after a crash.
@@ -287,8 +342,8 @@ describe('orphans', () => {
     daemons.push(restarted);
 
     const ws2 = await connect(restarted);
-    const frames = await collect(ws2, { v: 1, id: 'h', t: 'hello', token: TOKEN }, ['notice']);
-    const notice = frames.find((f) => f.t === 'notice');
+    const orphanFrames = await collect(ws2, { v: 1, id: 'h', t: 'hello', token: TOKEN }, ['notice']);
+    const notice = orphanFrames.find((f) => f.t === 'notice');
     assert.equal(notice.kind, 'orphan-journal');
     assert.match(notice.detail, /src\/Modal.tsx/);
     ws2.close();
@@ -309,6 +364,7 @@ describe('validation', () => {
     const a = await openSession(daemon);
     const b = await openSession(daemon);
     const turnId = (await submit(a.ws, a.sessionId)).find((f) => f.t === 'turn.patch').turnId;
+    await preview(a.ws, a.sessionId, turnId);
 
     const [res] = await reject(b.ws, b.sessionId, turnId);
     assert.equal(res.code, 'BAD_REQUEST');
@@ -344,8 +400,10 @@ describe('discard all', () => {
       { toolInput: PATCH('<footer className="flex gap-2">', '<footer className="flex gap-4">') },
     ]);
     const { ws, sessionId } = await openSession(daemon);
-    await submit(ws, sessionId, 'a', 'a');
-    await submit(ws, sessionId, 'b', 'b');
+    const t1 = (await submit(ws, sessionId, 'a', 'a')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t1);
+    const t2 = (await submit(ws, sessionId, 'b', 'b')).find((f) => f.t === 'turn.patch').turnId;
+    await preview(ws, sessionId, t2);
 
     const [res] = await reject(ws, sessionId, '*');
     assert.equal(res.t, 'turn.reverted');
@@ -358,7 +416,8 @@ describe('discard all', () => {
   test('discard all stops at an edited file and reports it', async () => {
     const { daemon, file } = await setup([{ toolInput: PATCH() }]);
     const { ws, sessionId } = await openSession(daemon);
-    await submit(ws, sessionId);
+    const frames = await submit(ws, sessionId);
+    await preview(ws, sessionId, frames.find((f) => f.t === 'turn.patch').turnId);
     fs.appendFileSync(file, '// developer edit\n');
 
     const [res] = await reject(ws, sessionId, '*');
@@ -420,18 +479,14 @@ describe('Route A — preview as CSS, write only on accept', () => {
     ws.close();
   });
 
-  test('a lost CSS preview escalates to a real write', async () => {
-    // A React re-render wipes injected CSS. Rather than show the developer a
-    // change that silently vanished, write the file so screen matches source.
+  test('a lost CSS preview reports preview-lost notice and NEVER auto-writes to disk', async () => {
     const { daemon, file } = await setup([{ toolInput: COSMETIC }]);
     const { ws, sessionId } = await openSession(daemon);
     const { turnId } = (await submit(ws, sessionId)).find((f) => f.t === 'turn.patch');
-    const [disk] = await collect(ws, { v: 1, id: 'l', t: 'preview.lost', sessionId, turnId }, ['preview.disk', 'error']);
-    assert.equal(disk.t, 'preview.disk');
-    assert.match(fs.readFileSync(file, 'utf8'), /justify-end/);
-    // Now that it IS on disk, rejecting must actually revert it.
-    await reject(ws, sessionId, turnId);
-    assert.equal(fs.readFileSync(file, 'utf8'), MODAL);
+    const [notice] = await collect(ws, { v: 1, id: 'l', t: 'preview.lost', sessionId, turnId }, ['notice', 'error']);
+    assert.equal(notice.t, 'notice');
+    assert.equal(notice.kind, 'preview-lost');
+    assert.equal(fs.readFileSync(file, 'utf8'), MODAL, 'preview loss must never touch disk silently');
     ws.close();
   });
 
@@ -443,6 +498,113 @@ describe('Route A — preview as CSS, write only on accept', () => {
     ws.send(JSON.stringify({ v: 1, id: 'l2', t: 'preview.lost', sessionId, turnId }));
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(fs.readFileSync(file, 'utf8'), MODAL, 'a rejected patch is never resurrected');
+    ws.close();
+  });
+});
+
+describe('session.resume across reconnect', () => {
+  test('restores session state and authoritative journal stack on a new WebSocket without replaying writes', async () => {
+    const { daemon, file } = await setup([{ toolInput: PATCH() }]);
+    const first = await openSession(daemon);
+    const { turnId } = (await submit(first.ws, first.sessionId)).find((f) => f.t === 'turn.patch');
+    await preview(first.ws, first.sessionId, turnId);
+    const bytesBeforeReconnect = fs.readFileSync(file, 'utf8');
+    first.ws.close();
+
+    // New socket reconnects and resumes existing session
+    const ws2 = await connect(daemon);
+    await collect(ws2, { v: 1, id: 'h2', t: 'hello', token: TOKEN }, ['hello.ok']);
+    const [resumed] = await collect(
+      ws2,
+      { v: 1, id: 'r1', t: 'session.resume', sessionId: first.sessionId },
+      ['session.ok', 'error'],
+    );
+    assert.equal(resumed.t, 'session.ok');
+    assert.equal(resumed.sessionId, first.sessionId);
+    assert.equal(resumed.resumed?.stack, 1);
+    assert.equal(resumed.resumed?.pendingTurnId, turnId);
+    assert.equal(fs.readFileSync(file, 'utf8'), bytesBeforeReconnect);
+
+    // Unknown session fails closed
+    const [bad] = await collect(
+      ws2,
+      { v: 1, id: 'r2', t: 'session.resume', sessionId: 'missing-session' },
+      ['session.ok', 'error'],
+    );
+    assert.equal(bad.t, 'error');
+    assert.equal(bad.code, 'BAD_REQUEST');
+    ws2.close();
+  });
+});
+
+describe('DemoProvider offline end-to-end pipeline', () => {
+  test('generates real cosmetic patch + Route A preview + atomic commit without cloud keys', async () => {
+    const root = path.join(base, `demo-${n++}`);
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'src', 'Modal.tsx'), MODAL);
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { tailwindcss: '^4.1.0' } }));
+    const demoDaemon = createDaemon({
+      root,
+      port: 0,
+      token: TOKEN,
+      log: () => {},
+      provider: new DemoProvider(),
+    });
+    await demoDaemon.start();
+    daemons.push(demoDaemon);
+
+    const { ws, sessionId } = await openSession(demoDaemon);
+    const frames = await submit(ws, sessionId, 'right-align footer');
+    const patch = frames.find((f) => f.t === 'turn.patch');
+    assert.equal(patch.route, 'A');
+    assert.match(patch.patch.rationale, /\[DEMO MODE\]/);
+    assert.equal(fs.readFileSync(path.join(root, 'src', 'Modal.tsx'), 'utf8'), MODAL);
+
+    const [committed] = await accept(ws, sessionId, patch.turnId);
+    assert.equal(committed.t, 'turn.committed');
+    assert.match(fs.readFileSync(path.join(root, 'src', 'Modal.tsx'), 'utf8'), /justify-end gap-2/);
+    ws.close();
+  });
+
+  test('DemoProvider targets exact repeated className heading uniquely without PATCH_UNMATCHED', async () => {
+    const root = path.join(base, `demo-rep-${n++}`);
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    const repeatedApp = [
+      'export function App() {',
+      '  return (',
+      '    <main>',
+      '      <h2 className="text-4xl font-bold text-center text-gray-900 mb-12">Section One</h2>',
+      '      <h2 className="text-4xl font-bold text-center text-gray-900 mb-12">Simple, Transparent Pricing</h2>',
+      '      <h2 className="text-4xl font-bold text-center text-gray-900 mb-12">Section Three</h2>',
+      '    </main>',
+      '  );',
+      '}',
+    ].join('\n');
+    fs.writeFileSync(path.join(root, 'src', 'App.tsx'), repeatedApp);
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { tailwindcss: '^4.1.0' } }));
+    const demoDaemon = createDaemon({
+      root,
+      port: 0,
+      token: TOKEN,
+      log: () => {},
+      provider: new DemoProvider(),
+    });
+    await demoDaemon.start();
+    daemons.push(demoDaemon);
+
+    const ws = await connect(demoDaemon);
+    await collect(ws, { v: 1, id: 'h', t: 'hello', token: TOKEN }, ['hello.ok']);
+    const el = collectJsxElements(repeatedApp, 'src/App.tsx').filter((e) => e.tag === 'h2')[1];
+    const anchor = { id: el.id, file: 'src/App.tsx', line: el.line, col: el.col, tag: 'h2', fp: el.fp };
+    const [ok] = await collect(
+      ws,
+      { v: 1, id: 's', t: 'session.open', selection: { anchor, rect: { x: 0, y: 0, w: 100, h: 40 }, computed: {}, domSketch: '', ancestors: [], domTag: 'h2' } },
+      ['session.ok', 'error'],
+    );
+    const frames = await submit(ws, ok.sessionId, 'make heading red');
+    const patch = frames.find((f) => f.t === 'turn.patch');
+    assert.ok(patch, 'expected unique turn.patch rather than PATCH_UNMATCHED');
+    assert.match(patch.patch.edits[0].search, /Simple, Transparent Pricing/);
     ws.close();
   });
 });

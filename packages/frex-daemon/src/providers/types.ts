@@ -5,10 +5,19 @@ import type { ComposedBlocks } from '../composer.js';
 /** Opaque to the daemon; each provider stores its own conversation shape here. */
 export type History = unknown[];
 
+export type CanonicalTurn = {
+  prompt: string;
+  rationale: string;
+  files: string[];
+  kind: 'cosmetic' | 'structural';
+};
+
 export type PatchRequest = {
   blocks: ComposedBlocks;
   /** Prior turns in this session. Empty on the first turn. */
   history: History;
+  /** Provider-independent summary of earlier turns for failover continuity. */
+  canonicalHistory?: CanonicalTurn[];
   model: string;
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   signal?: AbortSignal;

@@ -1,41 +1,88 @@
 /**
  * AST extraction and structural comparison between pre- and post-patch files.
  *
- * Traverses Babel ASTs to detect changes in imports, hooks, element trees,
- * identifiers, attributes, and text nodes.
+ * Traverses Babel ASTs and token streams to detect changes in imports, hooks,
+ * element trees, spreads, expressions, attributes, and text nodes.
  */
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
-import type { DiffFacts } from './types.js';
+import { COSMETIC_ATTRS, type DiffFacts } from './types.js';
 
-// CJS-under-ESM interop helper for @babel/traverse
 const traverse: typeof _traverse =
   (_traverse as unknown as { default?: typeof _traverse }).default ?? _traverse;
 
-/**
- * One file's structure, reduced to comparable values.
- *
- * Everything except attrs and idents collapses to a single joined string:
- * the only question asked of them is "identical or not", and a string compare
- * answers it without a per-element walk.
- */
 type AstSummary = {
   imports: string;
   hooks: string;
   tags: string;
   texts: string;
-  /** `<element index>:<attribute name>` -> the value's source text. */
+  /** `<element index>:<attribute name>` -> source text (plus spread presence). */
   attrs: Map<string, string>;
   idents: Set<string>;
+  /** Normalized stream of non-cosmetic tokens (ignoring static cosmetic attr spans & comments). */
+  nonCosmeticTokens: string;
 };
 
+type Span = { start: number; end: number };
+
+function jsxNameToString(node: any): string {
+  if (!node) return '?';
+  if (node.type === 'JSXIdentifier') return node.name;
+  if (node.type === 'JSXMemberExpression') {
+    return `${jsxNameToString(node.object)}.${jsxNameToString(node.property)}`;
+  }
+  if (node.type === 'JSXNamespacedName') {
+    return `${jsxNameToString(node.namespace)}:${jsxNameToString(node.name)}`;
+  }
+  return '?';
+}
+
+function isStaticStyleObject(expr: any): boolean {
+  if (!expr || expr.type !== 'ObjectExpression') return false;
+  return expr.properties.every((prop: any) => {
+    if (prop.type !== 'ObjectProperty' || prop.computed) return false;
+    const v = prop.value;
+    return (
+      v.type === 'StringLiteral' ||
+      v.type === 'NumericLiteral' ||
+      v.type === 'BooleanLiteral'
+    );
+  });
+}
+
+function isStaticCosmeticValue(name: string, valueNode: any): boolean {
+  if (!valueNode) return false;
+  if (name === 'className' || name === 'class') {
+    return valueNode.type === 'StringLiteral';
+  }
+  if (name === 'style') {
+    return (
+      valueNode.type === 'JSXExpressionContainer' &&
+      isStaticStyleObject(valueNode.expression)
+    );
+  }
+  return false;
+}
+
+function insideSpans(pos: number, spans: Span[]): boolean {
+  for (const s of spans) {
+    if (pos >= s.start && pos < s.end) return true;
+  }
+  return false;
+}
+
 /**
- * Summarizes the structural elements of a JavaScript/TypeScript/JSX file.
+ * Summarizes the structural elements and non-cosmetic tokens of a JS/TS/JSX file.
  */
 function summarize(code: string): AstSummary | null {
   let ast;
   try {
-    ast = parse(code, { sourceType: 'module', plugins: ['jsx', 'typescript'], errorRecovery: true });
+    ast = parse(code, {
+      sourceType: 'module',
+      plugins: ['jsx', 'typescript'],
+      tokens: true,
+      errorRecovery: false,
+    });
   } catch {
     return null;
   }
@@ -46,6 +93,7 @@ function summarize(code: string): AstSummary | null {
   const texts: string[] = [];
   const attrs = new Map<string, string>();
   const idents = new Set<string>();
+  const maskedCosmeticSpans: Span[] = [];
   let index = 0;
 
   traverse(ast, {
@@ -61,9 +109,9 @@ function summarize(code: string): AstSummary | null {
           : callee.type === 'MemberExpression' && callee.property.type === 'Identifier'
             ? callee.property.name
             : null;
-      // The React convention IS the detection: anything use-prefixed is a hook,
-      // including custom ones the daemon has never heard of.
-      if (name && /^use[A-Z]/.test(name)) hooks.push(name);
+      if (name && /^use[A-Z]/.test(name) && path.node.start != null && path.node.end != null) {
+        hooks.push(`${name}:${code.slice(path.node.start, path.node.end).replace(/\s+/g, ' ')}`);
+      }
     },
     Identifier(path) {
       idents.add(path.node.name);
@@ -72,39 +120,68 @@ function summarize(code: string): AstSummary | null {
       const t = path.node.value.trim();
       if (t) texts.push(t);
     },
+    JSXOpeningFragment() {
+      index++;
+      tags.push('<>');
+    },
     JSXOpeningElement(path) {
-      const nameNode = path.node.name;
-      if (nameNode.type !== 'JSXIdentifier') return;
       const i = index++;
-      tags.push(nameNode.name);
+      tags.push(jsxNameToString(path.node.name));
       for (const attr of path.node.attributes) {
+        if (attr.type === 'JSXSpreadAttribute') {
+          const expr = attr.argument.start != null && attr.argument.end != null
+            ? code.slice(attr.argument.start, attr.argument.end)
+            : '...';
+          attrs.set(`${i}:...spread`, expr);
+          continue;
+        }
         if (attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier') continue;
+        const attrName = attr.name.name;
         const v = attr.value;
         attrs.set(
-          `${i}:${attr.name.name}`,
+          `${i}:${attrName}`,
           v && v.start != null && v.end != null ? code.slice(v.start, v.end) : '',
         );
+
+        // Only static className="..." / style={{ literal }} attributes are masked
+        // out of the non-cosmetic token stream. Dynamic expressions like
+        // className={flag ? 'a' : 'b'} remain in the token stream so logic edits trigger Route B.
+        if (
+          COSMETIC_ATTRS.has(attrName) &&
+          isStaticCosmeticValue(attrName, v) &&
+          attr.start != null &&
+          attr.end != null
+        ) {
+          maskedCosmeticSpans.push({ start: attr.start, end: attr.end });
+        }
       }
     },
   });
 
+  const tokenParts: string[] = [];
+  const rawTokens = Array.isArray((ast as any).tokens) ? ((ast as any).tokens as any[]) : [];
+  for (const tok of rawTokens) {
+    if (!tok || tok.type?.label === 'eof') continue;
+    if (tok.type === 'CommentBlock' || tok.type === 'CommentLine') continue;
+    if (typeof tok.start === 'number' && insideSpans(tok.start, maskedCosmeticSpans)) continue;
+    const label = tok.type?.label ?? String(tok.type ?? '');
+    const val = tok.value !== undefined ? String(tok.value) : '';
+    tokenParts.push(`${label}:${val}`);
+  }
+
   return {
-    // Sorted: reordering imports or hoisting a hook is not a behaviour change,
-    // and flagging it would push a pure restyle onto the slow route.
     imports: imports.sort().join('|'),
     hooks: hooks.sort().join('|'),
     tags: tags.join('|'),
     texts: texts.join('|'),
     attrs,
     idents,
+    nonCosmeticTokens: tokenParts.join('\u0001'),
   };
 }
 
 /**
  * Extracts facts about what changed between the file before a patch and after it.
- *
- * Deliberately biased toward reporting change: every fact here can only push
- * toward Route B, and Route B is always correct — just slower.
  */
 export function diffFacts(
   before: string,
@@ -114,7 +191,6 @@ export function diffFacts(
   const a = summarize(before);
   const b = summarize(after);
 
-  // Unparseable on either side means no facts at all, not "no changes".
   if (!a || !b) {
     return {
       importsChanged: true,
@@ -123,6 +199,7 @@ export function diffFacts(
       newIdentifiers: [],
       attrsChanged: [],
       textChanged: true,
+      logicOrStructureChanged: true,
       modelSaid,
     };
   }
@@ -130,9 +207,6 @@ export function diffFacts(
   const treeShapeChanged = a.tags !== b.tags;
   const attrsChanged = new Set<string>();
 
-  // Element indices only line up while the tree is identical; comparing
-  // `3:className` across a tree that gained an element compares two unrelated
-  // elements. treeShapeChanged already forces Route B, so skip the work.
   if (!treeShapeChanged) {
     for (const key of new Set([...a.attrs.keys(), ...b.attrs.keys()])) {
       if (a.attrs.get(key) !== b.attrs.get(key)) {
@@ -148,6 +222,7 @@ export function diffFacts(
     newIdentifiers: [...b.idents].filter((n) => !a.idents.has(n)),
     attrsChanged: [...attrsChanged],
     textChanged: a.texts !== b.texts,
+    logicOrStructureChanged: a.nonCosmeticTokens !== b.nonCosmeticTokens,
     modelSaid,
   };
 }

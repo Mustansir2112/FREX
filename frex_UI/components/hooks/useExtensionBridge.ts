@@ -62,21 +62,30 @@ export function useExtensionBridge(
       } else if (
         detail.status === 'open' &&
         sessionRef.current.phase === 'error' &&
-        sessionRef.current.code === 'TRANSPORT' &&
-        sessionRef.current.selection
+        sessionRef.current.code === 'TRANSPORT'
       ) {
-        const selection = sessionRef.current.selection;
-        const requestId = newRequestId();
-        dispatch({ type: 'picked', selection, requestId });
-        void sendFrame({ id: requestId, t: 'session.open', selection }).then((ok) => {
-          if (!ok) dispatch({ type: 'transport-lost' });
-        });
+        const cur = sessionRef.current;
+        if (cur.sessionId && cur.selection) {
+          const requestId = newRequestId();
+          dispatch({ type: 'picked', selection: cur.selection, requestId });
+          void sendFrame({ id: requestId, t: 'session.resume', sessionId: cur.sessionId }).then((ok) => {
+            if (!ok) dispatch({ type: 'transport-lost' });
+          });
+        } else if (cur.selection) {
+          const selection = cur.selection;
+          const requestId = newRequestId();
+          dispatch({ type: 'picked', selection, requestId });
+          void sendFrame({ id: requestId, t: 'session.open', selection }).then((ok) => {
+            if (!ok) dispatch({ type: 'transport-lost' });
+          });
+        }
       }
     };
 
     const onManualPair = (e: Event) => {
-      const token = (e as CustomEvent<string>).detail;
-      void browser.runtime.sendMessage({ t: 'frex:pair', token }).then(() => {
+      const detail = (e as CustomEvent<string | { token: string; port?: number }>).detail;
+      const payload = typeof detail === 'string' ? { token: detail } : detail;
+      void browser.runtime.sendMessage({ t: 'frex:pair', ...payload }).then(() => {
         const cur = sessionRef.current;
         const selection = 'selection' in cur ? cur.selection : null;
         if (selection) {

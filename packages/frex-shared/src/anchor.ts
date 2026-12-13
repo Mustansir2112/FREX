@@ -21,6 +21,8 @@ export type Anchor = {
   col: number;
   /** JSX name as written ('div', 'Button') — not the DOM tagName. */
   tag: string;
+  /** Structural fingerprint of parent tag + normalized opening element for fail-closed verification. */
+  fp?: string;
 };
 
 export type Loc = { file: string; line: number; col: number };

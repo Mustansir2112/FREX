@@ -1,5 +1,14 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { readPageToken, observePageToken, isValidToken, TOKEN_META_NAME } from '../lib/pairing.js';
+import {
+  readPageToken,
+  observePageToken,
+  isValidToken,
+  TOKEN_META_NAME,
+  readPagePort,
+  observePagePort,
+  isValidPort,
+  PORT_META_NAME,
+} from '../lib/pairing.js';
 
 const GOOD = 'a1b2c3d4'.repeat(8); // 64 hex chars
 
@@ -102,5 +111,27 @@ describe('observePageToken', () => {
   it('the immediate path returns a disposer that is safe to call', () => {
     addMeta(GOOD);
     expect(() => observePageToken(vi.fn())()).not.toThrow();
+  });
+});
+
+describe('port discovery (no token in DOM)', () => {
+  it('validates valid TCP port numbers', () => {
+    expect(isValidPort(9999)).toBe(true);
+    expect(isValidPort('9987')).toBe(true);
+    expect(isValidPort(0)).toBe(false);
+    expect(isValidPort(70000)).toBe(false);
+    expect(isValidPort('abc')).toBe(false);
+  });
+
+  it('reads and observes <meta name="frex-port">', async () => {
+    const m = document.createElement('meta');
+    m.setAttribute('name', PORT_META_NAME);
+    m.setAttribute('content', '9987');
+    document.head.append(m);
+    expect(readPagePort()).toBe(9987);
+
+    const seen = vi.fn();
+    observePagePort(seen);
+    expect(seen).toHaveBeenCalledWith(9987);
   });
 });

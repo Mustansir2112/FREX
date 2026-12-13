@@ -1,69 +1,213 @@
 import { Transport, type TransportStatus } from '@/lib/transport';
+import { DEFAULT_DAEMON_PORT, isValidPort, isValidToken } from '@/lib/pairing';
 import type { ServerFrame } from 'frex-shared';
 
+type PortSlot = {
+  port: number;
+  token: string;
+  transport: Transport;
+  status: TransportStatus;
+  detail?: string;
+  /** Tabs bound to this daemon port. */
+  tabs: Set<number>;
+  /** Correlation map: request id -> originating tab id. */
+  reqToTab: Map<string, number>;
+};
+
+const TERMINAL_FRAMES = new Set([
+  'session.ok',
+  'turn.done',
+  'turn.committed',
+  'turn.reverted',
+  'preview.disk',
+  'error',
+  'config.ok',
+  'config.current',
+  'echo.ok',
+]);
+
 /**
- * The background service worker owns the one connection to the daemon.
- * See docs/01-HLD.md §3 for why it lives here and not in the content script.
+ * The background service worker owns per-port Transport connections to local
+ * FREX daemons and enforces strict tab <-> project isolation.
  *
- * MV3 evicts this worker after ~30s idle and every module-level variable dies
- * with it. So nothing durable is kept here: the token lives in
- * storage.session and is re-read on every wake.
+ * MV3 evicts this worker when idle, so paired credentials (`ports` map) are
+ * stored per port in `browser.storage.session` (never exposed to page scripts).
  */
 export default defineBackground(() => {
-  let transport: Transport | null = null;
-  let status: TransportStatus = 'idle';
-  let statusDetail: string | undefined;
-  /** Tabs that have announced themselves, so daemon frames reach the right one. */
-  const liveTabs = new Set<number>();
+  const slots = new Map<number, PortSlot>();
+  const tabPort = new Map<number, number>();
 
-  const broadcast = (msg: unknown) => {
-    for (const tabId of liveTabs) {
-      browser.tabs.sendMessage(tabId, msg).catch(() => liveTabs.delete(tabId));
+  const sendToTab = (tabId: number, slot: PortSlot, msg: unknown) => {
+    browser.tabs.sendMessage(tabId, msg).catch(() => {
+      slot.tabs.delete(tabId);
+      tabPort.delete(tabId);
+    });
+  };
+
+  const broadcastSlot = (slot: PortSlot, msg: unknown) => {
+    for (const tabId of slot.tabs) {
+      sendToTab(tabId, slot, msg);
     }
   };
 
-  const onFrame = (frame: ServerFrame) => {
-    broadcast({ t: 'frex:frame', frame });
-    if (frame.t === 'hello.ok') {
-      void (async () => {
-        try {
-          const res = (await browser.storage.local.get('frex:settings')) as Record<string, any>;
-          const stored = res['frex:settings'];
-          if (
-            stored &&
-            Array.isArray(stored.providers) &&
-            stored.providers.some((p: any) => typeof p?.apiKey === 'string' && p.apiKey.trim().length > 0)
-          ) {
-            transport?.send({ t: 'config.set', config: stored } as any);
+  const getPortForTab = (tabId: number | undefined): number =>
+    (tabId != null ? tabPort.get(tabId) : undefined) ?? DEFAULT_DAEMON_PORT;
+
+  const ensureSlot = (port: number, token: string): PortSlot => {
+    const existing = slots.get(port);
+    if (existing && existing.token === token && existing.transport.status !== 'closed') {
+      return existing;
+    }
+    if (existing) {
+      existing.transport.close();
+      slots.delete(port);
+    }
+
+    const tabs = existing?.tabs ?? new Set<number>();
+    const slot: PortSlot = {
+      port,
+      token,
+      transport: null as unknown as Transport,
+      status: 'connecting',
+      tabs,
+      reqToTab: new Map(),
+    };
+
+    slot.transport = new Transport({
+      port,
+      token,
+      onFrame: (frame: ServerFrame) => {
+        const ownerTab = slot.reqToTab.get(frame.id);
+        if (ownerTab != null) {
+          sendToTab(ownerTab, slot, { t: 'frex:frame', frame });
+          if (TERMINAL_FRAMES.has(frame.t)) {
+            slot.reqToTab.delete(frame.id);
           }
-        } catch {}
-      })();
+        } else {
+          // Daemon-initiated or post-config broadcast goes ONLY to tabs bound to this port
+          broadcastSlot(slot, { t: 'frex:frame', frame });
+        }
+
+        if (frame.t === 'hello.ok') {
+          void pushStoredProviderConfig(slot.transport);
+        }
+      },
+      onStatus: (s: TransportStatus, detail?: string) => {
+        slot.status = s;
+        slot.detail = detail;
+        broadcastSlot(slot, { t: 'frex:status', status: s, detail });
+      },
+    });
+
+    // Attach any known tabs currently mapped to this port
+    for (const [tid, p] of tabPort) {
+      if (p === port) slot.tabs.add(tid);
     }
+
+    slots.set(port, slot);
+    slot.transport.connect();
+    return slot;
   };
 
-  const onStatus = (s: TransportStatus, detail?: string) => {
-    status = s;
-    statusDetail = detail;
-    broadcast({ t: 'frex:status', status: s, detail });
-  };
-
-  async function pair(token: string): Promise<void> {
-    const stored = await browser.storage.session.get('token');
-    if (stored.token === token && transport && transport.status !== 'closed') return;
-
-    await browser.storage.session.set({ token });
-    transport?.close();
-    transport = new Transport({ token, onFrame, onStatus });
-    transport.connect();
+  async function pushStoredProviderConfig(transport: Transport): Promise<void> {
+    try {
+      const res = (await browser.storage.local.get('frex:settings')) as Record<string, any>;
+      const stored = res['frex:settings'];
+      if (
+        stored &&
+        Array.isArray(stored.providers) &&
+        stored.providers.some((p: any) => typeof p?.apiKey === 'string' && p.apiKey.trim().length > 0)
+      ) {
+        transport.send({ t: 'config.set', config: stored } as any);
+      }
+    } catch {}
   }
 
-  /** Re-establish after a service-worker eviction. */
+  async function persistPortToken(port: number, token: string): Promise<void> {
+    const { pairedPorts } = (await browser.storage.session.get('pairedPorts')) as {
+      pairedPorts?: Record<string, string>;
+    };
+    const next = { ...(pairedPorts ?? {}), [String(port)]: token };
+    await browser.storage.session.set({ pairedPorts: next });
+  }
+
+  async function pair(token: string, port = DEFAULT_DAEMON_PORT, tabId?: number): Promise<void> {
+    if (!isValidToken(token) || !isValidPort(port)) return;
+    await persistPortToken(port, token);
+    const slot = ensureSlot(port, token);
+    if (tabId != null) {
+      bindTabToPort(tabId, port);
+    }
+  }
+
+  function bindTabToPort(tabId: number, port: number): void {
+    const prevPort = tabPort.get(tabId);
+    if (prevPort != null && prevPort !== port) {
+      slots.get(prevPort)?.tabs.delete(tabId);
+    }
+    tabPort.set(tabId, port);
+    const slot = slots.get(port);
+    if (slot) slot.tabs.add(tabId);
+  }
+
+  async function discoverAndPair(port: number, pageOrigin: string, tabId?: number): Promise<boolean> {
+    if (!isValidPort(port)) return false;
+    if (tabId != null) bindTabToPort(tabId, port);
+
+    const existing = slots.get(port);
+    if (existing && existing.transport.status !== 'closed') {
+      if (tabId != null) {
+        sendToTab(tabId, existing, { t: 'frex:status', status: existing.status, detail: existing.detail });
+      }
+      return true;
+    }
+
+    // Attempt extension-Origin authenticated pairing against Vite dev middleware
+    try {
+      const originUrl = new URL(pageOrigin);
+      if (originUrl.protocol === 'http:' || originUrl.protocol === 'https:') {
+        const res = await fetch(`${originUrl.origin}/__frex/pair`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { token?: string; port?: number };
+          if (isValidToken(data.token)) {
+            await pair(data.token, isValidPort(data.port) ? data.port : port, tabId);
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Fallback to stored session token if Vite middleware is unreachable
+    }
+
+    const { pairedPorts } = (await browser.storage.session.get('pairedPorts')) as {
+      pairedPorts?: Record<string, string>;
+    };
+    const saved = pairedPorts?.[String(port)];
+    if (isValidToken(saved)) {
+      ensureSlot(port, saved);
+      return true;
+    }
+    return false;
+  }
+
+  /** Re-establish paired daemon transports after MV3 service-worker eviction. */
   async function restore(): Promise<void> {
-    if (transport) return;
-    const { token } = await browser.storage.session.get('token');
-    if (typeof token === 'string' && token.length > 0) {
-      transport = new Transport({ token, onFrame, onStatus });
-      transport.connect();
+    const { pairedPorts, token } = (await browser.storage.session.get(['pairedPorts', 'token'])) as {
+      pairedPorts?: Record<string, string>;
+      token?: string;
+    };
+    if (pairedPorts) {
+      for (const [portStr, t] of Object.entries(pairedPorts)) {
+        const p = Number(portStr);
+        if (isValidPort(p) && isValidToken(t)) {
+          ensureSlot(p, t);
+        }
+      }
+    } else if (isValidToken(token)) {
+      ensureSlot(DEFAULT_DAEMON_PORT, token);
     }
   }
 
@@ -73,28 +217,52 @@ export default defineBackground(() => {
     const tabId = sender.tab?.id;
 
     switch (msg?.t) {
-      case 'frex:hello-tab':
-        if (tabId != null) liveTabs.add(tabId);
-        void restore();
-        return Promise.resolve({ status, detail: statusDetail });
+      case 'frex:hello-tab': {
+        const port = isValidPort(msg.port) ? Number(msg.port) : getPortForTab(tabId);
+        if (tabId != null) bindTabToPort(tabId, port);
+        void restore().then(() => {
+          const slot = slots.get(port);
+          if (tabId != null && slot) {
+            sendToTab(tabId, slot, { t: 'frex:status', status: slot.status, detail: slot.detail });
+          }
+        });
+        const slot = slots.get(port);
+        return Promise.resolve({ status: slot?.status ?? 'idle', detail: slot?.detail });
+      }
+
+      case 'frex:discover': {
+        const port = isValidPort(msg.port) ? Number(msg.port) : DEFAULT_DAEMON_PORT;
+        const pageOrigin = typeof msg.pageOrigin === 'string' ? msg.pageOrigin : '';
+        return discoverAndPair(port, pageOrigin, tabId).then((ok) => ({ ok }));
+      }
 
       case 'frex:pair':
         if (typeof msg.token === 'string') {
-          return pair(msg.token).then(() => ({ ok: true }));
+          const port = isValidPort(msg.port) ? Number(msg.port) : getPortForTab(tabId);
+          return pair(msg.token, port, tabId).then(() => ({ ok: true }));
         }
         return Promise.resolve({ ok: false });
 
-      case 'frex:send':
-        if (!transport) return Promise.resolve({ ok: false, reason: 'not paired' });
-        return Promise.resolve({ ok: true, id: transport.send(msg.frame) });
+      case 'frex:send': {
+        const port = isValidPort(msg.port) ? Number(msg.port) : getPortForTab(tabId);
+        const slot = slots.get(port);
+        if (!slot) return Promise.resolve({ ok: false, reason: 'not paired' });
+        if (tabId != null && typeof msg.frame?.id === 'string') {
+          slot.reqToTab.set(msg.frame.id, tabId);
+        }
+        const id = slot.transport.send(msg.frame);
+        if (tabId != null && !msg.frame?.id) {
+          slot.reqToTab.set(id, tabId);
+        }
+        return Promise.resolve({ ok: true, id });
+      }
 
-      case 'frex:status':
-        return Promise.resolve({ status, detail: statusDetail });
+      case 'frex:status': {
+        const port = getPortForTab(tabId);
+        const slot = slots.get(port);
+        return Promise.resolve({ status: slot?.status ?? 'idle', detail: slot?.detail });
+      }
 
-      // A Route B write can trigger a full page reload, which destroys the
-      // content script and the only UI able to accept or reject that preview.
-      // Park the pending proposal per tab in session storage (cleared when the
-      // browser closes, never visible to the page) and hand it back on reload.
       case 'frex:persist': {
         if (tabId == null) return Promise.resolve({ ok: false });
         const key = `pending:${tabId}`;
@@ -115,7 +283,17 @@ export default defineBackground(() => {
   });
 
   browser.tabs.onRemoved.addListener((tabId) => {
-    liveTabs.delete(tabId);
+    const port = tabPort.get(tabId);
+    tabPort.delete(tabId);
+    if (port != null) {
+      const slot = slots.get(port);
+      if (slot) {
+        slot.tabs.delete(tabId);
+        for (const [reqId, owner] of slot.reqToTab) {
+          if (owner === tabId) slot.reqToTab.delete(reqId);
+        }
+      }
+    }
     void browser.storage.session.remove(`pending:${tabId}`);
   });
 

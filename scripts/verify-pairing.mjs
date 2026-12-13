@@ -94,11 +94,27 @@ try {
     return res.ok ? res.text() : null;
   }, 'the dev server');
 
-  const meta = /<meta name="frex-token" content="([0-9a-f]{64})"/.exec(html);
-  check('plugin injects the token meta tag into dev HTML', !!meta);
-  check('injected token matches the daemon lockfile', meta?.[1] === lock.token);
+  const portMeta = /<meta name="frex-port" content="(\d+)"/.exec(html);
+  const tokenLeak = /<meta name="frex-token"/.test(html);
+  check('plugin injects <meta name="frex-port"> into dev HTML', portMeta?.[1] === String(PORT));
+  check('plugin does NOT expose pairing token in DOM HTML', !tokenLeak);
 
-  // 3. the injected token must actually authenticate ---------------------
+  // Page origin (or empty origin) must get 403 from /__frex/pair
+  const deniedPageRes = await fetch(`http://localhost:${VITE_PORT}/__frex/pair`, {
+    method: 'POST',
+    headers: { Origin: `http://localhost:${VITE_PORT}` },
+  });
+  check('page-origin /__frex/pair is refused with 403', deniedPageRes.status === 403);
+
+  // Extension origin gets the pairing token cleanly
+  const extPairRes = await fetch(`http://localhost:${VITE_PORT}/__frex/pair`, {
+    method: 'POST',
+    headers: { Origin: 'chrome-extension://verifier' },
+  });
+  const extPairJson = extPairRes.ok ? await extPairRes.json() : null;
+  check('extension-origin /__frex/pair returns 200 with exact lockfile token', extPairJson?.token === lock.token);
+
+  // 3. the paired token must actually authenticate ---------------------
   const openWith = (token, origin) =>
     new Promise((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${PORT}/?token=${token}`, { origin });
@@ -108,8 +124,8 @@ try {
       ws.on('error', () => { clearTimeout(timer); done('rejected'); });
     });
 
-  check('the page token opens an authenticated socket',
-    (await openWith(meta?.[1] ?? 'x', 'chrome-extension://verifier')) === 'open');
+  check('the paired token opens an authenticated socket',
+    (await openWith(extPairJson?.token ?? 'x', 'chrome-extension://verifier')) === 'open');
 
   check('a wrong token is refused',
     (await openWith('b'.repeat(64), 'chrome-extension://verifier')) === 'rejected');

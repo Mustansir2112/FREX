@@ -30,7 +30,9 @@ export function cleanOldBackups(
   keep = KEEP_BACKUPS,
 ): number {
   const activeTurnIds = new Set(
-    entries.filter((e) => e.state === 'written' || e.state === 'staged').map((e) => e.turnId),
+    entries
+      .filter((e) => e.state === 'written' || e.state === 'staged' || e.state === 'recovery_required')
+      .map((e) => e.turnId),
   );
   const finishedTurnIds: string[] = [];
   const seen = new Set<string>();

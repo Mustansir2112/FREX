@@ -5,6 +5,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { jail } from '../fsjail.js';
 import { atomicWrite } from './atomic-write.js';
 import { appendJournalEntry, readJournalEntries } from './log-store.js';
 import { cleanOldBackups, createBackup } from './backups.js';
@@ -90,22 +92,45 @@ export class Journal {
 
   /**
    * Atomically back up and write a multi-file batch for one turn.
-   * Pre-validates ALL file hashes before writing ANY file, and rolls back
-   * written files in this batch if an I/O write fails mid-batch.
+   * Two-phase preparation:
+   *   1. Validate paths, canonical uniqueness, and pre-image hashes for ALL files.
+   *   2. Materialize ALL backups and durable 'staged' (PREPARED) records BEFORE writing ANY file.
+   *   3. Apply sequential atomic per-file replacements (APPLYING -> APPLIED).
+   * If any write fails mid-batch, roll back earlier writes without clobbering external
+   * edits and record 'recovery_required' if any rollback fails.
    */
   writeBatch(
     turnId: string,
     sessionId: string,
     items: Array<{ rel: string; abs: string; content: string; expectedSha1: string }>,
+    options: { writer?: (frexDir: string, abs: string, content: string | Buffer) => void } = {},
   ): JournalEntry[] {
     if (items.length === 0) return [];
-    const staged: Array<{ rel: string; abs: string; content: string; before: Buffer; sha1Before: string }> = [];
+    const txId = crypto.randomUUID();
+    const writer = options.writer ?? atomicWrite;
+    const staged: Array<{
+      rel: string;
+      abs: string;
+      content: string;
+      before: Buffer;
+      sha1Before: string;
+      sha1After: string;
+      backup: string;
+    }> = [];
+    const seenCanonical = new Set<string>();
 
-    // Pre-flight check on every file before modifying disk
+    // Phase 1: PREPARING — jail check, deduplication, and hash verification on ALL files
     for (const item of items) {
+      const confinedAbs = jail(this.root, item.rel);
+      const key = process.platform === 'win32' ? confinedAbs.toLowerCase() : confinedAbs;
+      if (seenCanonical.has(key)) {
+        throw new JournalError(`duplicate canonical target in batch: ${item.rel}`, 'BAD_STATE');
+      }
+      seenCanonical.add(key);
+
       let before: Buffer;
       try {
-        before = fs.readFileSync(item.abs);
+        before = fs.readFileSync(confinedAbs);
       } catch (err) {
         throw new JournalError(`cannot read ${item.rel}: ${(err as Error).message}`, 'IO');
       }
@@ -113,45 +138,93 @@ export class Journal {
       if (sha1Before !== item.expectedSha1) {
         throw new JournalError(`${item.rel} changed on disk since the model read it; not overwriting`, 'FILE_CHANGED');
       }
-      staged.push({ ...item, before, sha1Before });
+      staged.push({
+        rel: item.rel,
+        abs: confinedAbs,
+        content: item.content,
+        before,
+        sha1Before,
+        sha1After: sha1(item.content),
+        backup: '',
+      });
     }
 
-    const writtenEntries: JournalEntry[] = [];
+    // Phase 2: PREPARED — write ALL backups + durable staged records before touching any source file
+    const stagedEntries: JournalEntry[] = [];
     for (const s of staged) {
-      const backupRel = createBackup(this.root, turnId, s.rel, s.before);
+      s.backup = createBackup(this.root, turnId, s.rel, s.before);
       const base: JournalEntry = {
         turnId,
         sessionId,
+        txId,
+        txPhase: 'PREPARED',
         file: s.rel,
         state: 'staged',
         sha1Before: s.sha1Before,
-        sha1After: null,
-        backup: backupRel,
+        sha1After: s.sha1After,
+        backup: s.backup,
         ts: Date.now(),
       };
       appendJournalEntry(this.file, base);
+      stagedEntries.push(base);
+    }
 
+    // Phase 3: APPLYING -> APPLIED — sequential per-file atomic swap
+    const writtenEntries: JournalEntry[] = [];
+    for (let i = 0; i < staged.length; i++) {
+      const s = staged[i]!;
+      const base = stagedEntries[i]!;
       try {
-        atomicWrite(this.dir, s.abs, s.content);
+        // Re-verify expected pre-image right before swapping this file
+        const latestDisk = fs.readFileSync(s.abs);
+        if (sha1(latestDisk) !== s.sha1Before) {
+          throw new JournalError(`${s.rel} changed externally just before write`, 'FILE_CHANGED');
+        }
+        writer(this.dir, s.abs, s.content);
       } catch (err) {
-        appendJournalEntry(this.file, { ...base, state: 'abandoned', ts: Date.now() });
-        // Roll back any earlier files written in this batch
-        for (const prev of writtenEntries) {
+        const reason = (err as Error).message;
+        appendJournalEntry(this.file, { ...base, txPhase: 'ROLLING_BACK', state: 'abandoned', ts: Date.now() });
+        const rollbackFailures: string[] = [];
+        for (let j = writtenEntries.length - 1; j >= 0; j--) {
+          const prev = writtenEntries[j]!;
           try {
+            const targetAbs = jail(this.root, prev.file);
+            const onDisk = fs.readFileSync(targetAbs);
+            if (sha1(onDisk) !== prev.sha1After) {
+              throw new Error(`${prev.file} modified externally before rollback`);
+            }
             const orig = fs.readFileSync(path.join(this.root, prev.backup));
-            atomicWrite(this.dir, path.join(this.root, prev.file), orig);
-            appendJournalEntry(this.file, { ...prev, state: 'reverted', ts: Date.now() });
-          } catch {
-            // best effort cleanup
+            if (sha1(orig) !== prev.sha1Before) {
+              throw new Error(`backup hash mismatch for ${prev.file}`);
+            }
+            writer(this.dir, targetAbs, orig);
+            appendJournalEntry(this.file, { ...prev, txPhase: 'ROLLED_BACK', state: 'reverted', ts: Date.now() });
+          } catch (rbErr) {
+            rollbackFailures.push(`${prev.file}: ${(rbErr as Error).message}`);
+            appendJournalEntry(this.file, {
+              ...prev,
+              txPhase: 'RECOVERY_REQUIRED',
+              state: 'recovery_required',
+              ts: Date.now(),
+            });
           }
         }
-        throw new JournalError(`write to ${s.rel} failed: ${(err as Error).message}`, 'IO');
+        // Abandon any remaining staged items that were never applied
+        for (let k = i + 1; k < stagedEntries.length; k++) {
+          appendJournalEntry(this.file, { ...stagedEntries[k]!, txPhase: 'ROLLED_BACK', state: 'abandoned', ts: Date.now() });
+        }
+        const suffix = rollbackFailures.length > 0 ? ` (partial rollback failures: ${rollbackFailures.join('; ')})` : '';
+        throw new JournalError(
+          `write to ${s.rel} failed: ${reason}${suffix}`,
+          err instanceof JournalError ? err.code : 'IO',
+        );
       }
 
       const written: JournalEntry = {
         ...base,
+        txPhase: 'APPLIED',
         state: 'written',
-        sha1After: sha1(s.content),
+        sha1After: s.sha1After,
         ts: Date.now(),
       };
       appendJournalEntry(this.file, written);
@@ -163,7 +236,7 @@ export class Journal {
 
   /**
    * Restore the file(s) written by `turnId` back to their pre-turn bytes.
-   * Pre-validates every file in the turn before restoring any of them.
+   * Re-validates jail confinement, post-write hashes, and backup hashes before restoring.
    */
   rollbackTurn(turnId: string): JournalEntry[] {
     const entries = this.entries();
@@ -177,7 +250,7 @@ export class Journal {
 
     const restorations: Array<{ entry: JournalEntry; abs: string; original: Buffer }> = [];
     for (const entry of written) {
-      const abs = path.join(this.root, entry.file);
+      const abs = jail(this.root, entry.file);
       let current: Buffer;
       try {
         current = fs.readFileSync(abs);
@@ -197,15 +270,31 @@ export class Journal {
       } catch (err) {
         throw new JournalError(`backup for turn ${turnId} is missing: ${(err as Error).message}`, 'IO');
       }
+      if (sha1(original) !== entry.sha1Before) {
+        throw new JournalError(`backup integrity check failed for ${entry.file}`, 'IO');
+      }
       restorations.push({ entry, abs, original });
     }
 
     const revertedEntries: JournalEntry[] = [];
-    for (const r of restorations) {
-      atomicWrite(this.dir, r.abs, r.original);
-      const reverted: JournalEntry = { ...r.entry, state: 'reverted', ts: Date.now() };
-      appendJournalEntry(this.file, reverted);
-      revertedEntries.push(reverted);
+    for (let i = 0; i < restorations.length; i++) {
+      const r = restorations[i]!;
+      try {
+        atomicWrite(this.dir, r.abs, r.original);
+        const reverted: JournalEntry = { ...r.entry, txPhase: 'ROLLED_BACK', state: 'reverted', ts: Date.now() };
+        appendJournalEntry(this.file, reverted);
+        revertedEntries.push(reverted);
+      } catch (err) {
+        for (let k = i; k < restorations.length; k++) {
+          appendJournalEntry(this.file, {
+            ...restorations[k]!.entry,
+            txPhase: 'RECOVERY_REQUIRED',
+            state: 'recovery_required',
+            ts: Date.now(),
+          });
+        }
+        throw new JournalError(`rollback failed on ${r.entry.file}: ${(err as Error).message}`, 'IO');
+      }
     }
     return revertedEntries;
   }
@@ -269,7 +358,13 @@ export class Journal {
   }
 
   pending(): JournalEntry[] {
-    return this.entries().filter((e) => e.state === 'written' || e.state === 'staged');
+    return this.entries().filter(
+      (e) => e.state === 'written' || e.state === 'staged' || e.state === 'recovery_required',
+    );
+  }
+
+  recoveryRequired(): JournalEntry[] {
+    return this.entries().filter((e) => e.state === 'recovery_required');
   }
 
   revertPending(): { reverted: JournalEntry[]; refused: Array<{ entry: JournalEntry; reason: string }> } {

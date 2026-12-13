@@ -4,7 +4,7 @@
  *
  * Both sides of FREX must agree on this exactly:
  *   - the Vite plugin uses it to inject data-frex-id into the DOM
- *   - the daemon's resolver (Phase 4) uses it to map an id back to source
+ *   - the daemon's resolver uses it to map an id back to source
  *
  * If those two ever compute ordinals differently, every anchor silently points
  * at the wrong element. One function, imported by both, makes that impossible.
@@ -28,6 +28,10 @@ export type JsxElementInfo = {
   ordinal: number;
   /** Stable anchor id — survives line drift. */
   id: string;
+  /** Structural fingerprint (parent tag + normalized element signature) for ambiguity detection. */
+  fp: string;
+  /** Enclosing JSX parent tag name, if any. */
+  parentTag: string | null;
   /** Byte offset just past the tag name; where the plugin splices attributes. */
   nameEnd: number;
   /** 1-based line of the opening element. */
@@ -54,6 +58,16 @@ export function anchorId(rel: string, tag: string, ordinal: number): string {
     .slice(0, 8);
 }
 
+function elementFingerprint(parentTag: string | null, openingSlice: string, bodyPreview: string): string {
+  const normOpen = openingSlice.replace(/\s+/g, ' ').trim();
+  const normBody = bodyPreview.replace(/\s+/g, ' ').trim().slice(0, 120);
+  return crypto
+    .createHash('sha1')
+    .update(`${parentTag ?? '#root'}|${normOpen}|${normBody}`)
+    .digest('hex')
+    .slice(0, 12);
+}
+
 /** Normalize an absolute path to a repo-relative posix path. */
 export function toRelPosix(root: string, abs: string): string {
   const resRoot = path.resolve(root);
@@ -63,12 +77,7 @@ export function toRelPosix(root: string, abs: string): string {
 }
 
 /**
- * Returns elements in document order, or null if the file could not be parsed.
- *
- * We visit JSXOpeningElement rather than JSXElement because the opening element
- * is what carries the name and the attribute splice point, and because every
- * JSXElement has exactly one — so the two orderings are identical and there is
- * no reason to risk them drifting.
+ * Returns elements in document order, or null if the file could not be parsed cleanly.
  */
 export function collectJsxElements(code: string, rel: string): JsxElementInfo[] | null {
   let ast;
@@ -76,7 +85,7 @@ export function collectJsxElements(code: string, rel: string): JsxElementInfo[] 
     ast = parse(code, {
       sourceType: 'module',
       plugins: ['jsx', 'typescript'],
-      errorRecovery: true,
+      errorRecovery: false,
     });
   } catch {
     // A syntax error mid-keystroke is normal during dev. Bail quietly and let
@@ -88,16 +97,14 @@ export function collectJsxElements(code: string, rel: string): JsxElementInfo[] 
   const ordinals = new Map<string, number>();
 
   traverse(ast, {
-    JSXOpeningElement(path) {
-      const nameNode = path.node.name;
+    JSXOpeningElement(jsxPath) {
+      const nameNode = jsxPath.node.name;
       // Member expressions (<Foo.Bar/>) and namespaced names (<svg:a/>) are
-      // skipped in v1 — their ordinal keying needs a naming decision we have
-      // not made. They are rare in app code and always have an annotated
-      // ancestor, so the picker still finds the right file.
+      // skipped — their ordinal keying needs a naming decision we have not made.
       if (nameNode.type !== 'JSXIdentifier') return;
-      if (nameNode.end == null || path.node.loc == null) return;
+      if (nameNode.end == null || jsxPath.node.loc == null) return;
 
-      const element = path.parent;
+      const element = jsxPath.parent;
       if (element.type !== 'JSXElement') return;
       if (element.start == null || element.end == null || element.loc == null) return;
 
@@ -105,20 +112,33 @@ export function collectJsxElements(code: string, rel: string): JsxElementInfo[] 
       const ordinal = (ordinals.get(tag) ?? 0) + 1;
       ordinals.set(tag, ordinal);
 
+      // Find nearest enclosing JSXElement tag for structural context
+      let parentTag: string | null = null;
+      const parentJsx = jsxPath.findParent((p) => p.node !== element && p.isJSXElement());
+      if (parentJsx && parentJsx.isJSXElement()) {
+        const pn = parentJsx.node.openingElement.name;
+        if (pn.type === 'JSXIdentifier') parentTag = pn.name;
+      }
+
+      const openStart = jsxPath.node.start ?? element.start;
+      const openEnd = jsxPath.node.end ?? element.end;
+      const openingSlice = code.slice(openStart, openEnd);
+      const bodyPreview = code.slice(openEnd, Math.min(element.end, openEnd + 160));
+
       out.push({
         tag,
         ordinal,
         id: anchorId(rel, tag, ordinal),
+        fp: elementFingerprint(parentTag, openingSlice, bodyPreview),
+        parentTag,
         nameEnd: nameNode.end,
-        line: path.node.loc.start.line,
-        col: path.node.loc.start.column + 1, // babel columns are 0-based
-        // The ELEMENT's end, not the opening tag's: the resolver sends the whole
-        // element (opening tag through closing tag) to the model as the target.
+        line: jsxPath.node.loc.start.line,
+        col: jsxPath.node.loc.start.column + 1, // babel columns are 0-based
         endLine: element.loc.end.line,
         endCol: element.loc.end.column + 1,
         start: element.start,
         end: element.end,
-        selfClosing: path.node.selfClosing,
+        selfClosing: jsxPath.node.selfClosing,
       });
     },
   });

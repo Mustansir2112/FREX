@@ -20,16 +20,25 @@ const SRC = `export function Modal() {
   );
 }`;
 
-/** Build an anchor the way the browser would, from the plugin's own output. */
-function anchorFor(code, tag, ordinal, rel = REL) {
+/** Build an anchor the way the browser + session.open would, from the plugin's own output. */
+function anchorFor(code, tag, ordinal, rel = REL, includeFp = true) {
   const el = collectJsxElements(code, rel).find((e) => e.tag === tag && e.ordinal === ordinal);
-  return { id: el.id, file: rel, line: el.line, col: el.col, tag: el.tag };
+  return {
+    id: el.id,
+    file: rel,
+    line: el.line,
+    col: el.col,
+    tag: el.tag,
+    ...(includeFp ? { fp: el.fp } : {}),
+  };
 }
 
 describe('tier 1 — exact position', () => {
   test('resolves an unchanged file at tier 1', () => {
     const res = resolve(SRC, REL, anchorFor(SRC, 'footer', 1));
     assert.equal(res.tier, 1);
+    assert.equal(res.method, 'position-id');
+    assert.equal(res.confidence, 'exact');
     assert.equal(res.drifted, false);
     assert.equal(res.range.startLine, 8);
   });
@@ -75,6 +84,7 @@ describe('tier 2 — the stable id after line drift', () => {
     const stale = anchorFor(SRC, 'footer', 1); // line numbers from BEFORE the edit
     const res = resolve(shifted, REL, stale);
     assert.equal(res.tier, 2);
+    assert.equal(res.method, 'id');
     assert.equal(res.drifted, true);
     assert.match(res.range.text, /Cancel/);
   });
@@ -87,39 +97,46 @@ describe('tier 2 — the stable id after line drift', () => {
   });
 
   test('tier 2 beats a coincidental tier-1 match at the same position', () => {
-    // After the shift, some OTHER element now sits where the anchor points.
-    // Tier 1 also requires the tag to match, so it must not fire here.
     const stale = anchorFor(SRC, 'footer', 1);
     const res = resolve(shifted, REL, stale);
     assert.equal(res.tier, 2);
   });
 });
 
-describe('tier 3 — nearest same-tag fallback', () => {
-  test('falls back when both position and id are gone', () => {
-    // A file rewritten enough that ordinals shifted: an extra <p> was inserted
-    // before the one we anchored, so the old id belongs to nothing.
+describe('tier 3 — fail-closed structural fingerprint recovery', () => {
+  test('recovers unique target via structural fingerprint when an element is inserted above (ordinal shifted)', () => {
     const rewritten = SRC.replace('<p><span>a</span>', '<p>inserted</p>\n      <p><span>a</span>');
-    const stale = anchorFor(SRC, 'p', 1);
-    const res = resolve(rewritten, REL, { ...stale, id: 'deadbeef', line: 99 });
+    const stale = anchorFor(SRC, 'p', 1, REL, true);
+    const res = resolve(rewritten, REL, stale);
     assert.equal(res.tier, 3);
+    assert.equal(res.method, 'fingerprint');
     assert.equal(res.range.file, REL);
+    assert.match(res.range.text, /<span>a<\/span>/);
   });
 
-  test('picks the closest by line distance', () => {
-    // Button#1 is on line 9, Button#2 on line 10. A dead id plus line 11
-    // defeats tiers 1 and 2, so tier 3 must pick Button#2 as the nearer one.
-    const stale = { ...anchorFor(SRC, 'Button', 2), id: 'deadbeef', line: 11 };
-    const res = resolve(SRC, REL, stale);
-    assert.equal(res.tier, 3);
-    assert.match(res.range.text, /Delete/);
+  test('FAILS CLOSED (returns null) instead of guessing nearest same-tag element when id is missing', () => {
+    const stale = { ...anchorFor(SRC, 'Button', 2, REL, false), id: 'deadbeef', line: 11 };
+    assert.equal(resolve(SRC, REL, stale), null);
   });
 
-  test('tier 1 requires the tag to match, not just the position', () => {
-    // A <span> anchor pointing at a <Button>'s exact line/col must not match.
+  test('FAILS CLOSED (returns null) when external edit replaces the target with a different element at same ordinal', () => {
+    const stale = anchorFor(SRC, 'Button', 1, REL, true);
+    const replaced = SRC.replace('<Button variant="ghost">Cancel</Button>', '<Button variant="danger">Abort</Button>');
+    assert.equal(resolve(replaced, REL, stale), null);
+  });
+
+  test('FAILS CLOSED (returns null) when repeated identical siblings make fingerprint ambiguous', () => {
+    const dupSrc = `export function List() { return <ul><li>same</li><li>same</li></ul>; }`;
+    // Target item 1; inserting <li>new</li> before both shifts item 1's ordinal to <li>new</li>,
+    // leaving two identical <li>same</li> candidates for Tier 3 fp matching.
+    const stale = anchorFor(dupSrc, 'li', 1, REL, true);
+    const insertedAbove = `export function List() { return <ul><li>new</li><li>same</li><li>same</li></ul>; }`;
+    assert.equal(resolve(insertedAbove, REL, stale), null);
+  });
+
+  test('tier 1 requires both tag and id to match', () => {
     const button = anchorFor(SRC, 'Button', 1);
-    const res = resolve(SRC, REL, { ...button, id: 'deadbeef', tag: 'span' });
-    assert.notEqual(res.tier, 1);
+    assert.equal(resolve(SRC, REL, { ...button, id: 'deadbeef', tag: 'span' }), null);
   });
 });
 
@@ -138,17 +155,16 @@ describe('failure', () => {
 });
 
 describe('reanchor', () => {
-  test('hands back corrected line and column after drift', () => {
+  test('hands back corrected line, column, and fp after drift', () => {
     const shifted = `// one line\n${SRC}`;
     const stale = anchorFor(SRC, 'h2', 1);
     const fixed = reanchor(shifted, REL, stale);
     assert.equal(fixed.id, stale.id);
     assert.equal(fixed.line, stale.line + 1);
+    assert.equal(fixed.fp, stale.fp);
   });
 
   test('a reanchored anchor resolves at tier 1 again', () => {
-    // This is the point of reanchoring: without it every later turn in the
-    // session degrades to tier 2 forever.
     const shifted = `// one line\n${SRC}`;
     const stale = anchorFor(SRC, 'h2', 1);
     assert.equal(resolve(shifted, REL, stale).tier, 2);

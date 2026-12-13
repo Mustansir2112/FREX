@@ -2,7 +2,7 @@ import ReactDOM from 'react-dom/client';
 import React from 'react';
 import { FrexRoot } from '@/components/FrexRoot';
 import { Picker } from '@/lib/picker';
-import { observePageToken } from '@/lib/pairing';
+import { observePagePort, observePageToken } from '@/lib/pairing';
 
 export default defineContentScript({
   // Localhost only. FREX has no business running on sites the developer did
@@ -99,13 +99,23 @@ export default defineContentScript({
     }, { capture: true });
 
     // --- pairing -----------------------------------------------------------
-    // The plugin injects <meta name="frex-token"> into the dev HTML. We hand it
-    // to the background worker, which owns the socket; the token never travels
-    // any further than that.
-    const stopObserving = observePageToken((token) => {
+    // The Vite plugin injects <meta name="frex-port"> (no secret in page DOM).
+    // Hand { port, pageOrigin } to the background worker so IT can fetch the
+    // token via the chrome-extension://-Origin-gated /__frex/pair endpoint.
+    const stopPortObserver = observePagePort((port) => {
+      void browser.runtime.sendMessage({
+        t: 'frex:discover',
+        port,
+        pageOrigin: window.location.origin,
+      });
+    });
+    const stopTokenObserver = observePageToken((token) => {
       void browser.runtime.sendMessage({ t: 'frex:pair', token });
     });
-    ctx.onInvalidated(stopObserving);
+    ctx.onInvalidated(() => {
+      stopPortObserver();
+      stopTokenObserver();
+    });
 
     // Announce this tab so daemon frames can be routed back to it, and pick up
     // the current connection status (the worker may have been alive already).

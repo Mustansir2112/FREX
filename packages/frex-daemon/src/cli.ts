@@ -9,6 +9,7 @@ import { mintToken } from './security.js';
 import { isStale, readLock, removeLock, writeLock } from './lockfile.js';
 import { loadConfig } from './config.js';
 import { createProviderChain } from './providers/factory.js';
+import { DemoProvider } from './providers/demo.js';
 import type { Provider } from './providers/types.js';
 import { Journal } from './journal.js';
 
@@ -61,11 +62,16 @@ if (pending.length > 0) {
 }
 
 const token = mintToken();
+const demoMode = args.includes('--demo') || process.env.FREX_DEMO === '1';
 const config = loadConfig(process.env, root);
 
-// Priority chain provider (claude -> gemini -> openai -> groq -> astra)
-const chain = config.runtimeConfig ? createProviderChain(config.runtimeConfig.providers) : null;
-const provider: Provider | undefined = chain && chain.entries.length > 0 ? chain : undefined;
+// Priority chain provider (claude -> gemini -> openai -> groq), or deterministic DemoProvider in --demo mode
+const chain = demoMode ? null : config.runtimeConfig ? createProviderChain(config.runtimeConfig.providers) : null;
+const provider: Provider | undefined = demoMode
+  ? new DemoProvider()
+  : chain && chain.entries.length > 0
+    ? chain
+    : undefined;
 
 const daemon = createDaemon({ root, port, token, provider, model: config.model, effort: config.effort });
 
@@ -73,9 +79,11 @@ try {
   const bound = await daemon.start();
   const lock = writeLock({ port: bound, token, root, pid: process.pid, startedAt: Date.now() });
 
-  const providerSummary = chain && chain.entries.length > 0
-    ? `${chain.name} (${chain.entries.length} active in priority order)`
-    : `(none active — configure in extension settings)`;
+  const providerSummary = demoMode
+    ? 'demo-recorded (deterministic offline demo — real Vite + patcher + journal, synthetic LLM)'
+    : chain && chain.entries.length > 0
+      ? `${chain.name} (${chain.entries.length} active in priority order)`
+      : `(none active — configure in extension settings)`;
 
   console.log('');
   console.log('  \x1b[35mFREX\x1b[0m daemon');

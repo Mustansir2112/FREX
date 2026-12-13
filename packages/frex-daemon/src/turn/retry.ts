@@ -3,7 +3,7 @@
  */
 import type { Patch } from 'frex-shared';
 import type { ComposedBlocks } from '../composer/index.js';
-import { ProviderError, type History, type ProviderResult } from '../providers/types.js';
+import { ProviderError, type CanonicalTurn, type History, type ProviderResult } from '../providers/types.js';
 import { TurnError, type TurnDeps, type TurnHandlers } from './types.js';
 
 export class ApplyFailure extends Error {}
@@ -22,8 +22,12 @@ export async function callWithRetry(
   handlers: TurnHandlers,
   signal?: AbortSignal,
   allowedFiles?: string[],
+  canonicalHistory?: CanonicalTurn[],
 ): Promise<ProviderResult> {
   const attempt = async (feedback?: string): Promise<ProviderResult> => {
+    if (signal?.aborted) {
+      throw new TurnError('turn aborted by newer request', 'LLM_FAILED');
+    }
     const b = feedback
       ? {
           ...blocks,
@@ -31,9 +35,20 @@ export async function callWithRetry(
         }
       : blocks;
     const res = await deps.provider.proposePatch(
-      { blocks: b, history, model: deps.model, effort: deps.effort, signal, allowedFiles },
+      {
+        blocks: b,
+        history,
+        canonicalHistory,
+        model: deps.model,
+        effort: deps.effort,
+        signal,
+        allowedFiles,
+      },
       handlers,
     );
+    if (signal?.aborted) {
+      throw new TurnError('turn aborted by newer request', 'LLM_FAILED');
+    }
     const problem = check(res.patch);
     if (problem) throw new ApplyFailure(problem);
     return res;

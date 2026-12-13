@@ -7,6 +7,7 @@
  */
 import {
   ProviderError,
+  type CanonicalTurn,
   type PatchRequest,
   type Provider,
   type ProviderResult,
@@ -18,9 +19,17 @@ export type ChainEntry = {
   model: string;
 };
 
+function formatCanonicalTurns(turns: CanonicalTurn[]): string {
+  const lines = turns.map(
+    (t, idx) => `${idx + 1}. "${t.prompt}" -> ${t.kind} (${t.files.join(', ') || 'none'}): ${t.rationale}`,
+  );
+  return `\n\n<prior_turns_summary>\nPrevious turns in this session (translated cleanly across providers):\n${lines.join('\n')}\n</prior_turns_summary>`;
+}
+
 export class PriorityChainProvider implements Provider {
   readonly name: string;
   readonly entries: readonly ChainEntry[];
+  private lastSucceededProvider: string | null = null;
 
   constructor(entries: ChainEntry[]) {
     this.entries = entries;
@@ -40,18 +49,32 @@ export class PriorityChainProvider implements Provider {
     for (let i = 0; i < this.entries.length; i++) {
       const current = this.entries[i]!;
       const model = current.model || req.model;
-      // When failing over to a secondary provider (i > 0), omit prior
-      // provider-specific tool/message history so the secondary provider receives
-      // a fresh self-contained prompt rather than incompatible tool schemas.
+      const switchedProvider =
+        i > 0 || (this.lastSucceededProvider !== null && this.lastSucceededProvider !== current.provider.name);
+
+      // When failing over or switching providers, clear provider-specific tool history
+      // and inject the canonical cross-provider turn summary so refinements keep full context.
+      const canonicalSuffix =
+        switchedProvider && req.canonicalHistory && req.canonicalHistory.length > 0
+          ? formatCanonicalTurns(req.canonicalHistory)
+          : '';
       const patchReq: PatchRequest = {
         ...req,
         model,
-        history: i > 0 ? [] : req.history,
+        history: switchedProvider ? [] : req.history,
+        blocks: canonicalSuffix
+          ? { ...req.blocks, turnBlock: `${req.blocks.turnBlock}${canonicalSuffix}` }
+          : req.blocks,
       };
 
       try {
-        return await current.provider.proposePatch(patchReq, handlers);
+        const res = await current.provider.proposePatch(patchReq, handlers);
+        this.lastSucceededProvider = current.provider.name;
+        return res;
       } catch (err) {
+        if (req.signal?.aborted) {
+          throw err instanceof Error ? err : new ProviderError(String(err), false);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         const retryable = err instanceof ProviderError ? err.retryable : true;
         errors.push(`[${current.provider.name} (${model})]: ${msg}`);

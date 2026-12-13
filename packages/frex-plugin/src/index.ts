@@ -44,7 +44,8 @@ function resolvePort(explicit?: number): number {
 }
 
 function readDaemonToken(port: number): string | null {
-  const lock = path.join(os.homedir(), '.frex', `daemon-${port}.json`);
+  const home = process.env.FREX_HOME?.trim() || path.join(os.homedir(), '.frex');
+  const lock = path.join(home, `daemon-${port}.json`);
   try {
     const parsed = JSON.parse(fs.readFileSync(lock, 'utf8')) as { token?: string };
     return typeof parsed.token === 'string' && /^[0-9a-f]{64}$/.test(parsed.token) ? parsed.token : null;
@@ -84,15 +85,14 @@ export function frex(opts: FrexOptions = {}): Plugin {
 
     transformIndexHtml() {
       if (!enabled) return;
-      // Re-read dynamically so starting the daemon after Vite still auto-pairs on page refresh
-      const activeToken = readDaemonToken(port) || token;
-      if (!activeToken) return;
-      token = activeToken;
-
+      // Only expose the daemon port in DOM — NEVER put the secret pairing token
+      // into page HTML where untrusted page scripts can read it. The extension
+      // background worker fetches the token via the Origin-gated /__frex/pair
+      // dev middleware instead.
       return [
         {
           tag: 'meta',
-          attrs: { name: 'frex-token', content: activeToken },
+          attrs: { name: 'frex-port', content: String(port) },
           injectTo: 'head' as const,
         },
       ];
@@ -117,6 +117,43 @@ export function frex(opts: FrexOptions = {}): Plugin {
     },
 
     configureServer(server) {
+      server.middlewares.use('/__frex/pair', (req, res) => {
+        const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+        const host = typeof req.headers.host === 'string' ? req.headers.host : '';
+        const isExtensionOrigin = /^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin);
+        const isLoopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host);
+
+        if (!isExtensionOrigin || !isLoopbackHost) {
+          res.statusCode = 403;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'extension origin and loopback host required' }));
+          return;
+        }
+
+        res.setHeader('access-control-allow-origin', origin);
+        res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+        res.setHeader('access-control-allow-headers', 'content-type');
+        res.setHeader('cache-control', 'no-store');
+
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+
+        const activeToken = readDaemonToken(port) || token;
+        if (!activeToken) {
+          res.statusCode = 503;
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'daemon lockfile unavailable' }));
+          return;
+        }
+        token = activeToken;
+        res.statusCode = 200;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, port, root, token: activeToken }));
+      });
+
       server.httpServer?.once('listening', () => {
         // Deferred so this prints after Vite's own banner.
         setTimeout(() => {

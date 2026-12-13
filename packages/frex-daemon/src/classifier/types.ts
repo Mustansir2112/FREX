@@ -1,31 +1,23 @@
 /**
- * Type definitions and constants for route classification.
- *
- * Distinguishes between Route A (instant scoped CSS approximation)
- * and Route B (full disk write + dev-server HMR rebuild).
+ * Data structures and constants for AST diffing and route policy classification.
  */
 
-export type Route = 'A' | 'B';
-
 export type DiffFacts = {
-  /** An import declaration was added, removed, or had its specifiers changed. */
   importsChanged: boolean;
-  /** The number or identity of hook calls (useState, useEffect, custom) changed. */
   hooksChanged: boolean;
-  /** Tag names, nesting depth, or element count differ between before/after. */
   treeShapeChanged: boolean;
-  /** The patch references an identifier that was not previously in scope. */
   newIdentifiers: string[];
-  /** Names of JSX attributes whose *values* changed on otherwise-identical elements. */
   attrsChanged: string[];
-  /** A JSXText child changed. */
   textChanged: boolean;
-  /** The model's own assessment. Advisory. */
+  /** True if any non-cosmetic expression, hook arg, spread, or control-flow token changed. */
+  logicOrStructureChanged?: boolean;
   modelSaid: 'cosmetic' | 'structural';
 };
 
+export type Route = 'A' | 'B';
+
 /**
- * Attribute names whose value changes are purely presentational.
- * Anything not in this set implies behavior, so it is structural.
+ * Attributes whose edits CAN be approximated via Route A scoped shadow CSS.
+ * Any other attribute forces Route B.
  */
 export const COSMETIC_ATTRS = new Set(['className', 'class', 'style']);

@@ -12,18 +12,18 @@ import { syncSession } from './session-handler.js';
 import { send, sendError } from './transport.js';
 import type { DaemonOptions, PendingPatch } from './types.js';
 
-/** Writes a parked Route A patch (one or more files) atomically to disk. */
-export function flushPendingA(
+/** Writes a parked (unapplied Route A or Route B) patch atomically to disk. */
+export function flushPendingPatch(
   sessionId: string,
   pendingA: Map<string, PendingPatch>,
   sessions: SessionStore,
   journal: Journal,
   root: string,
-): string[] {
+): { files: string[]; patch: PendingPatch } | null {
   const parked = pendingA.get(sessionId);
-  if (!parked) return [];
+  if (!parked) return null;
   const session = sessions.get(sessionId);
-  if (!session) return [];
+  if (!session) return null;
 
   const batch = parked.files.map((pf) => ({
     rel: pf.rel,
@@ -38,7 +38,74 @@ export function flushPendingA(
   const synced = parked.files.map((pf) => ({ rel: pf.rel, content: pf.output }));
   pendingA.delete(sessionId);
   syncSession(sessionId, synced, sessions);
-  return writtenFiles;
+  return { files: writtenFiles, patch: parked };
+}
+
+/** Backward-compatible wrapper alias. */
+export function flushPendingA(
+  sessionId: string,
+  pendingA: Map<string, PendingPatch>,
+  sessions: SessionStore,
+  journal: Journal,
+  root: string,
+): string[] {
+  return flushPendingPatch(sessionId, pendingA, sessions, journal, root)?.files ?? [];
+}
+
+/** Explicit authorization handler for applying a reviewed Route B patch to disk for HMR preview. */
+export function handleTurnPreview(
+  ws: WebSocket,
+  frame: Extract<ClientFrame, { t: 'turn.preview' }>,
+  pendingA: Map<string, PendingPatch>,
+  sessions: SessionStore,
+  journal: Journal,
+  root: string,
+): void {
+  const session = sessions.get(frame.sessionId);
+  if (!session) {
+    return sendError(ws, frame.id, 'BAD_REQUEST', 'unknown or expired session');
+  }
+
+  // Idempotent guard: if this turn was already written to disk, acknowledge without re-writing.
+  const existing = journal.getAll(frame.turnId);
+  if (existing.length > 0 && existing.every((e) => e.sessionId === frame.sessionId)) {
+    return send(ws, {
+      v: PROTOCOL_VERSION,
+      id: frame.id,
+      t: 'preview.disk',
+      turnId: frame.turnId,
+      files: [...new Set(existing.map((e) => e.file))],
+      tiers: [],
+    });
+  }
+
+  const parked = pendingA.get(frame.sessionId);
+  if (!parked || parked.turnId !== frame.turnId) {
+    return sendError(ws, frame.id, 'BAD_REQUEST', 'no pending review matches that turn');
+  }
+
+  try {
+    const flushed = flushPendingPatch(frame.sessionId, pendingA, sessions, journal, root);
+    if (!flushed) {
+      return sendError(ws, frame.id, 'BAD_REQUEST', 'no pending review matches that turn');
+    }
+    send(ws, {
+      v: PROTOCOL_VERSION,
+      id: frame.id,
+      t: 'preview.disk',
+      turnId: frame.turnId,
+      files: flushed.files,
+      tiers: flushed.patch.tiers,
+    });
+  } catch (err) {
+    if (err instanceof JournalError) {
+      return sendError(ws, frame.id, err.code === 'FILE_CHANGED' ? 'FILE_CHANGED' : 'BAD_REQUEST', err.message);
+    }
+    if (err instanceof JailViolation) {
+      return sendError(ws, frame.id, 'JAIL_VIOLATION', 'path is outside the project');
+    }
+    throw err;
+  }
 }
 
 export function handleAccept(
@@ -137,29 +204,22 @@ export function handlePreviewLost(
   ws: WebSocket,
   frame: Extract<ClientFrame, { t: 'preview.lost' }>,
   pendingA: Map<string, PendingPatch>,
-  sessions: SessionStore,
-  journal: Journal,
-  root: string,
+  _sessions: SessionStore,
+  _journal: Journal,
+  _root: string,
 ): void {
   const parked = pendingA.get(frame.sessionId);
   if (!parked || parked.turnId !== frame.turnId) return;
-  try {
-    const files = flushPendingA(frame.sessionId, pendingA, sessions, journal, root);
-    if (files.length === 0) return;
-    send(ws, {
-      v: PROTOCOL_VERSION,
-      id: frame.id,
-      t: 'preview.disk',
-      turnId: frame.turnId,
-      files,
-      tiers: [],
-    });
-  } catch (err) {
-    if (err instanceof JournalError) {
-      return sendError(ws, frame.id, err.code === 'FILE_CHANGED' ? 'FILE_CHANGED' : 'BAD_REQUEST', err.message);
-    }
-    throw err;
-  }
+  // Fail closed: NEVER silently escalate a detached Route A CSS preview into a disk write.
+  // Notify the client so the developer can choose Accept, Reject, or Reselect.
+  send(ws, {
+    v: PROTOCOL_VERSION,
+    id: frame.id,
+    t: 'notice',
+    kind: 'preview-lost',
+    detail:
+      'Preview target disappeared from the DOM during detached CSS preview. Disk files remain unchanged; click Accept to apply or Reject/Reselect.',
+  });
 }
 
 export async function handleTurnSubmit(
@@ -190,7 +250,17 @@ export async function handleTurnSubmit(
 
   inflight.get(frame.sessionId)?.abort();
   const controller = new AbortController();
+  const myLease = sessions.bumpLease(session.id);
+  const isStale = () => controller.signal.aborted || !sessions.isLeaseCurrent(session.id, myLease);
   inflight.set(frame.sessionId, controller);
+
+  if (pendingA.has(session.id)) {
+    pendingA.delete(session.id);
+    noteForNextTurn(
+      session.id,
+      'Your previous proposal was not written to disk; files remain at their prior bytes. Base your next edit on the current files.',
+    );
+  }
 
   let turnId = '';
   try {
@@ -205,11 +275,14 @@ export async function handleTurnSubmit(
         sessions,
       },
       {
-        onDelta: (text) => send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.delta', turnId, text }),
+        onDelta: (text) => {
+          if (!isStale()) send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.delta', turnId, text });
+        },
       },
       controller.signal,
       frame.scope ?? 'auto',
     );
+    if (isStale()) return;
     turnId = outcome.turnId;
 
     send(ws, {
@@ -219,17 +292,22 @@ export async function handleTurnSubmit(
       turnId: outcome.turnId,
       patch: outcome.patch,
       route: outcome.route,
+      tiers: outcome.tiers,
+      instanceScoped: outcome.instanceScoped,
+    });
+
+    pendingA.set(session.id, {
+      turnId: outcome.turnId,
+      route: outcome.route,
+      tiers: outcome.tiers,
+      files: outcome.fileOutputs.map((fo) => ({
+        rel: fo.file,
+        output: fo.after,
+        baseHash: fo.baseHash,
+      })),
     });
 
     if (outcome.route === 'A' && outcome.patch.shadowCss) {
-      pendingA.set(session.id, {
-        turnId: outcome.turnId,
-        files: outcome.fileOutputs.map((fo) => ({
-          rel: fo.file,
-          output: fo.after,
-          baseHash: fo.baseHash,
-        })),
-      });
       send(ws, {
         v: PROTOCOL_VERSION,
         id: frame.id,
@@ -239,28 +317,8 @@ export async function handleTurnSubmit(
         instanceScoped: outcome.instanceScoped,
       });
     }
-
-    if (outcome.route === 'B') {
-      const batch = outcome.fileOutputs.map((fo) => ({
-        rel: fo.file,
-        abs: jail(opts.root, fo.file),
-        content: fo.after,
-        expectedSha1: fo.baseHash,
-      }));
-      journal.writeBatch(outcome.turnId, session.id, batch);
-
-      const writtenFiles = outcome.fileOutputs.map((fo) => fo.file);
-      const synced = outcome.fileOutputs.map((fo) => ({ rel: fo.file, content: fo.after }));
-      syncSession(session.id, synced, sessions);
-      send(ws, {
-        v: PROTOCOL_VERSION,
-        id: frame.id,
-        t: 'preview.disk',
-        turnId: outcome.turnId,
-        files: writtenFiles,
-        tiers: outcome.tiers,
-      });
-    }
+    // Note: Route B proposals remain parked in pendingA (disk untouched) until
+    // the client explicitly sends `turn.preview` (HMR staged preview) or `turn.accept`.
 
     send(ws, {
       v: PROTOCOL_VERSION,
@@ -274,6 +332,7 @@ export async function handleTurnSubmit(
         `files=${outcome.fileOutputs.length} in=${outcome.usage.inputTokens} cached=${outcome.usage.cacheReadTokens}`,
     );
   } catch (err) {
+    if (isStale()) return;
     if (err instanceof TurnError) {
       sendError(ws, frame.id, err.code, err.message);
     } else if (err instanceof JournalError) {

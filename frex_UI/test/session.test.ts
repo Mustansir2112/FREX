@@ -532,4 +532,20 @@ describe('multi-file context and scope selection', () => {
       expect(stackedCssReverted.applied).toBe(true);
     }
   });
+
+  it('explicit turn.preview authorization transitions through previewing to applied on disk', () => {
+    const previewing = run(...toProposed, { type: 'preview', requestId: 'p1' });
+    expect(previewing.phase).toBe('proposed');
+    if (previewing.phase === 'proposed') {
+      expect(previewing.decision).toBe('previewing');
+      expect(previewing.applied).toBe(false);
+    }
+
+    const applied = reduce(previewing, f({ id: 'p1', t: 'preview.disk', turnId: 'T', files: ['src/Modal.tsx'], tiers: [1] }));
+    if (applied.phase === 'proposed') {
+      expect(applied.decision).toBeNull();
+      expect(applied.applied).toBe(true);
+      expect(applied.stack).toBe(1);
+    }
+  });
 });

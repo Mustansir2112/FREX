@@ -189,4 +189,95 @@ export function Home() {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('instance scope REJECTS editing shared component when it already forwards className', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'frex-mf-scope-'));
+    try {
+      fs.mkdirSync(path.join(root, 'src/components'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'src/pages'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { tailwindcss: '^4.1.0' } }));
+
+      const btnPath = path.join(root, 'src/components/Button.tsx');
+      const pricingPath = path.join(root, 'src/pages/Pricing.tsx');
+      const homePath = path.join(root, 'src/pages/Home.tsx');
+
+      const btnSrc = `export function Button({ children, className = '' }: { children: string; className?: string }) {
+  return <button className={\`bg-blue-600 text-white \${className}\`}>{children}</button>;
+}\n`;
+      const pricingSrc = `import { Button } from '../components/Button';
+export function Pricing() {
+  return <section><Button>Buy</Button></section>;
+}\n`;
+      const homeSrc = `import { Button } from '../components/Button';
+export function Home() {
+  return <main><Button>Start</Button></main>;
+}\n`;
+
+      fs.writeFileSync(btnPath, btnSrc);
+      fs.writeFileSync(pricingPath, pricingSrc);
+      fs.writeFileSync(homePath, homeSrc);
+
+      const el = collectJsxElements(btnSrc, 'src/components/Button.tsx').find((e) => e.tag === 'button');
+      const anchor = { id: el.id, file: 'src/components/Button.tsx', line: el.line, col: el.col, tag: 'button' };
+
+      const sessions = new SessionStore();
+      const s = sessions.open({
+        anchor,
+        selection: {
+          anchor,
+          rect: { x: 0, y: 0, w: 100, h: 40 },
+          computed: { backgroundColor: 'rgb(37, 99, 235)' },
+          domSketch: '<button>Buy</button>',
+          ancestors: [],
+          domTag: 'button',
+          callSiteChain: [
+            {
+              anchor: { id: 'cccc3333', file: 'src/pages/Pricing.tsx', line: 3, col: 20, tag: 'Button' },
+              componentName: 'Button',
+              file: 'src/pages/Pricing.tsx',
+              line: 3,
+              col: 20,
+            },
+          ],
+          instanceKey: 'body > section > button:nth-of-type(1)',
+        },
+        range: resolve(btnSrc, 'src/components/Button.tsx', anchor).range,
+        profile: sniff(root),
+        sourceHash: hashSource(btnSrc),
+      });
+
+      // Attempt to mutate shared Button.tsx globally even though scope is 'instance' (and retry also violates)
+      const unauthorizedEdit = {
+        toolInput: {
+          kind: 'cosmetic',
+          rationale: 'Attempt global background mutation',
+          shadow_css: 'background-color: red;',
+          edits: [
+            {
+              file: 'src/components/Button.tsx',
+              search: 'bg-blue-600 text-white',
+              replace: 'bg-red-600 text-white',
+            },
+          ],
+        },
+      };
+      const recorded = new RecordedProvider([unauthorizedEdit, unauthorizedEdit, unauthorizedEdit]);
+
+      await assert.rejects(
+        () =>
+          runTurn(
+            s,
+            'make this button red',
+            { root, provider: recorded, model: 'claude-3-7-sonnet-20250219', effort: 'high', sessions },
+            {},
+            undefined,
+            'instance',
+          ),
+        (err) => err && err.code === 'PATCH_UNMATCHED',
+      );
+      assert.equal(fs.readFileSync(btnPath, 'utf8'), btnSrc);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

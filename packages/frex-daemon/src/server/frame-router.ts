@@ -10,11 +10,12 @@ import {
 import type { Journal } from '../journal/index.js';
 import type { SessionStore } from '../sessions.js';
 import { checkToken } from '../security.js';
-import { handleSessionOpen } from './session-handler.js';
+import { handleSessionOpen, handleSessionResume } from './session-handler.js';
 import {
   handleAccept,
   handlePreviewLost,
   handleReject,
+  handleTurnPreview,
   handleTurnSubmit,
 } from './turn-handler.js';
 import { send, sendError } from './transport.js';
@@ -63,9 +64,10 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
         capabilities: [
           'echo',
           'session.open',
+          'session.resume',
           'config.set',
           'config.get',
-          ...(opts.provider ? ['turn.submit', 'turn.accept', 'turn.reject', 'preview.lost'] : []),
+          ...(opts.provider ? ['turn.submit', 'turn.preview', 'turn.accept', 'turn.reject', 'preview.lost'] : []),
         ],
       });
       {
@@ -92,8 +94,16 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
       handleSessionOpen(ws, frame, opts.root, sessions, log);
       return;
 
+    case 'session.resume':
+      handleSessionResume(ws, frame, sessions, journal, pendingA);
+      return;
+
     case 'turn.submit':
       void handleTurnSubmit(ws, frame, opts, sessions, journal, inflight, pendingA, log);
+      return;
+
+    case 'turn.preview':
+      handleTurnPreview(ws, frame, pendingA, sessions, journal, opts.root);
       return;
 
     case 'turn.accept':
@@ -109,6 +119,7 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
       return;
 
     case 'turn.abort':
+      sessions.bumpLease(frame.sessionId);
       inflight.get(frame.sessionId)?.abort();
       inflight.delete(frame.sessionId);
       return;

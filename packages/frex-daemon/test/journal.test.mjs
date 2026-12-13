@@ -252,3 +252,94 @@ describe('gc', () => {
     assert.ok(fs.existsSync(path.join(root, journal.get('keep').backup)));
   });
 });
+
+describe('multi-file batch failure recovery', () => {
+  test('rejects duplicate canonical paths in writeBatch without writing disk', () => {
+    assert.throws(
+      () =>
+        journal.writeBatch('dup1', 's1', [
+          { rel: 'src/A.tsx', abs, content: PATCHED, expectedSha1: sha1(ORIGINAL) },
+          { rel: 'src/../src/A.tsx', abs, content: 'x', expectedSha1: sha1(ORIGINAL) },
+        ]),
+      (e) => e instanceof JournalError && e.code === 'BAD_STATE',
+    );
+    assert.equal(read(), ORIGINAL);
+  });
+
+  test('rolls back earlier written file if second write fails mid-batch', () => {
+    const absB = path.join(root, 'src', 'B.tsx');
+    const origB = 'export const B = 1;\n';
+    fs.writeFileSync(absB, origB);
+
+    let writes = 0;
+    assert.throws(
+      () =>
+        journal.writeBatch(
+          'midfail',
+          's1',
+          [
+            { rel: 'src/A.tsx', abs, content: PATCHED, expectedSha1: sha1(ORIGINAL) },
+            { rel: 'src/B.tsx', abs: absB, content: 'export const B = 2;\n', expectedSha1: sha1(origB) },
+          ],
+          {
+            writer: (dir, targetAbs, content) => {
+              writes++;
+              if (writes === 2) throw new Error('simulated ENOSPC on second file');
+              fs.writeFileSync(targetAbs, content);
+            },
+          },
+        ),
+      (e) => e instanceof JournalError && e.code === 'IO',
+    );
+
+    assert.equal(read(), ORIGINAL);
+    assert.equal(fs.readFileSync(absB, 'utf8'), origB);
+    assert.equal(journal.pending().length, 0);
+  });
+
+  test('records recovery_required and preserves backups if partial rollback ALSO fails', () => {
+    const absB = path.join(root, 'src', 'B.tsx');
+    const origB = 'export const B = 1;\n';
+    fs.writeFileSync(absB, origB);
+
+    let writes = 0;
+    assert.throws(
+      () =>
+        journal.writeBatch(
+          'rb-fail',
+          's1',
+          [
+            { rel: 'src/A.tsx', abs, content: PATCHED, expectedSha1: sha1(ORIGINAL) },
+            { rel: 'src/B.tsx', abs: absB, content: 'export const B = 2;\n', expectedSha1: sha1(origB) },
+          ],
+          {
+            writer: (_dir, targetAbs, content) => {
+              writes++;
+              if (writes === 1) {
+                fs.writeFileSync(targetAbs, content);
+                return;
+              }
+              throw new Error('simulated persistent I/O failure');
+            },
+          },
+        ),
+      (e) => e instanceof JournalError && e.message.includes('partial rollback failures'),
+    );
+
+    const rec = journal.recoveryRequired();
+    assert.equal(rec.length, 1);
+    assert.equal(rec[0].file, 'src/A.tsx');
+    journal.gc(0);
+    assert.ok(fs.existsSync(path.join(root, rec[0].backup)), 'backup of recovery_required tx must survive gc');
+  });
+
+  test('rollback refuses corrupted backup before overwriting disk', () => {
+    const entry = writeTurn('corrupt-bkp', 's1');
+    fs.writeFileSync(path.join(root, entry.backup), 'corrupted bytes');
+    assert.throws(
+      () => journal.rollbackTurn('corrupt-bkp'),
+      (e) => e instanceof JournalError && e.message.includes('backup integrity'),
+    );
+    assert.equal(read(), PATCHED);
+  });
+});

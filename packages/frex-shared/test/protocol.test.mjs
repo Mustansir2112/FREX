@@ -47,4 +47,18 @@ test('isClientFrame recognises scoped turn.submit frames', () => {
     }),
     true
   );
+
+  // Reject malformed payloads, missing fields, bad scopes, unknown frames
+  assert.equal(
+    isClientFrame({ v: 1, id: 'r', t: 'turn.submit', sessionId: 's', prompt: 123 }),
+    false
+  );
+  assert.equal(
+    isClientFrame({ v: 1, id: 'r', t: 'turn.submit', sessionId: 's', prompt: 'ok', scope: 'admin' }),
+    false
+  );
+  assert.equal(isClientFrame({ v: 1, id: 'r', t: 'turn.preview', sessionId: 's', turnId: 't' }), true);
+  assert.equal(isClientFrame({ v: 1, id: 'r', t: 'turn.preview', sessionId: 's' }), false);
+  assert.equal(isClientFrame({ v: 1, id: 'r', t: 'session.resume', sessionId: 's' }), true);
+  assert.equal(isClientFrame({ v: 1, id: 'r', t: 'unknown.cmd' }), false);
 });

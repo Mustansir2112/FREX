@@ -32,6 +32,7 @@ export type OpenInput = Omit<Session, 'id' | 'createdAt' | 'lastSeen'>;
 
 export class SessionStore {
   private sessions = new Map<string, Session>();
+  private turnLeases = new Map<string, number>();
   /** Called when a session is dropped, so owners of per-session state (turn
    *  histories) can release it instead of leaking one entry per session. */
   private onEvict?: (id: string) => void;
@@ -42,7 +43,20 @@ export class SessionStore {
 
   private drop(id: string): void {
     this.sessions.delete(id);
+    this.turnLeases.delete(id);
     this.onEvict?.(id);
+  }
+
+  /** Increment and return a monotonic per-session lease for stale-turn fencing. */
+  bumpLease(id: string): number {
+    const next = (this.turnLeases.get(id) ?? 0) + 1;
+    this.turnLeases.set(id, next);
+    return next;
+  }
+
+  /** True only while this session exists and no newer turn or abort superseded `lease`. */
+  isLeaseCurrent(id: string, lease: number): boolean {
+    return this.sessions.has(id) && this.turnLeases.get(id) === lease;
   }
 
   open(input: OpenInput): Session {

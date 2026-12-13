@@ -6,10 +6,12 @@ import type { WebSocket } from 'ws';
 import { isAnchor, PROTOCOL_VERSION, type ClientFrame } from 'frex-shared';
 import { buildComponentContext } from '../context/index.js';
 import { jail, JailViolation } from '../fsjail.js';
+import type { Journal } from '../journal/index.js';
 import { resolve as resolveAnchor, reanchor } from '../resolver.js';
 import { hashSource, type SessionStore } from '../sessions.js';
 import { sniffCached } from '../sniffer/index.js';
 import { send, sendError } from './transport.js';
+import type { PendingPatch } from './types.js';
 
 export function handleSessionOpen(
   ws: WebSocket,
@@ -59,6 +61,7 @@ export function handleSessionOpen(
     log(`[frex] anchor ${anchor.id} resolved via tier ${resolved.tier}${resolved.drifted ? ' (drifted)' : ''}`);
   }
 
+  const anchorWithFp = { ...anchor, fp: resolved.fp };
   const profile = sniffCached(root, { targetFile: anchor.file });
   const ctx = buildComponentContext(root, selection, resolved.range);
   const fileHashes: Record<string, string> = {
@@ -69,7 +72,7 @@ export function handleSessionOpen(
   }
 
   const session = sessions.open({
-    anchor,
+    anchor: anchorWithFp,
     selection,
     range: resolved.range,
     profile,
@@ -88,6 +91,48 @@ export function handleSessionOpen(
     profile,
     scopeInfo: ctx.scopeInfo,
     contextFiles: ctx.allFiles,
+  });
+}
+
+/**
+ * Authoritative session restoration on reconnect / MV3 wakeup.
+ * Synchronizes current server & journal state without replaying mutations.
+ */
+export function handleSessionResume(
+  ws: WebSocket,
+  frame: Extract<ClientFrame, { t: 'session.resume' }>,
+  sessions: SessionStore,
+  journal: Journal,
+  pendingA: Map<string, PendingPatch>,
+): void {
+  const session = sessions.get(frame.sessionId);
+  if (!session) {
+    return sendError(ws, frame.id, 'BAD_REQUEST', 'session not found or expired');
+  }
+
+  const diskWritten = journal
+    .entries()
+    .filter((e) => e.sessionId === session.id && e.state === 'written');
+  const distinctDiskTurns = [...new Set(diskWritten.map((e) => e.turnId))];
+  const parked = pendingA.get(session.id);
+
+  send(ws, {
+    v: PROTOCOL_VERSION,
+    id: frame.id,
+    t: 'session.ok',
+    sessionId: session.id,
+    range: session.range,
+    profile: session.profile,
+    scopeInfo: session.scopeInfo,
+    contextFiles: session.contextFiles,
+    resumed: {
+      stack: distinctDiskTurns.length,
+      ...(parked
+        ? { pendingTurnId: parked.turnId, route: parked.route, applied: false }
+        : distinctDiskTurns.length > 0
+          ? { pendingTurnId: distinctDiskTurns.at(-1)!, route: 'B' as const, applied: true }
+          : {}),
+    },
   });
 }
 

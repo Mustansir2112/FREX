@@ -24,7 +24,7 @@ Rules:
   - \`global\`: Apply the change to the shared component definition (and its style module if segregated) so all usages inherit it consistently.
   - \`auto\`: Prefer instance-scoped edits at the call site when modifying a single visual instance of a multi-use shared component unless the prompt asks to change all instances.
 - Match the project's existing styling engine. If it uses Tailwind, use Tailwind utility classes; do not introduce inline styles or a CSS file unless the project uses them.
-- \`search\` strings must be copied byte-for-byte from the provided source, including leading indentation, and must appear exactly once in that file.
+- \`search\` strings must be copied byte-for-byte from the provided source, including leading indentation, and must appear **exactly once** in that file. If a \`className="..."\` repeats across elements, ALWAYS include the element's unique inner text or enclosing parent lines around the target line so \`search\` matches only that target element.
 - Prefer the smallest edit that satisfies the request.
 - Set kind='cosmetic' only if your single-file edit changes nothing but class names or style attributes. Anything touching hooks, imports, props, control flow, element structure, text content, or multiple files is 'structural'.
 - For cosmetic edits, shadow_css must contain the raw CSS declarations equivalent to your change (e.g. "margin-top: 1.75rem;"), with no selector and no braces. The browser applies these to approximate your change before the file is written. If you cannot express the change as CSS declarations (or if multiple files are edited), the edit is structural.

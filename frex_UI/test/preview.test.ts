@@ -77,6 +77,32 @@ describe('applyPreview', () => {
     undo();
     expect(buttons[1]!.getAttribute('data-frex-preview-target')).toBeNull();
   });
+
+  it('FAILS CLOSED when instanceScoped is true and instanceKey matches nothing (never falls back to global)', () => {
+    document.head.innerHTML = '';
+    document.body.innerHTML = `
+      <div>
+        <button data-frex-id="0000a1ff">First</button>
+        <button data-frex-id="0000a1ff">Second</button>
+      </div>
+    `;
+    applyPreview('0000a1ff', 'color: green');
+    expect(document.head.querySelectorAll('style').length).toBe(1);
+
+    let missingCalled = false;
+    const undo = applyPreview('0000a1ff', 'background-color: red', {
+      instanceScoped: true,
+      instanceKey: 'body > div:nth-of-type(99) > button',
+      onInstanceMissing: () => {
+        missingCalled = true;
+      },
+    });
+
+    expect(missingCalled).toBe(true);
+    expect(document.head.querySelectorAll('style').length).toBe(0);
+    expect(document.querySelectorAll('[data-frex-preview-target]').length).toBe(0);
+    undo();
+  });
 });
 
 describe('watchTarget', () => {

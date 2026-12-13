@@ -50,6 +50,17 @@ export function reduceAction(
       };
     }
 
+    case 'preview':
+      if (
+        state.phase !== 'proposed' ||
+        state.route !== 'B' ||
+        state.applied ||
+        IN_FLIGHT.includes(state.decision)
+      ) {
+        return state;
+      }
+      return { ...state, decision: 'previewing', decisionRequestId: event.requestId, decisionError: null };
+
     case 'accept':
       if (state.phase !== 'proposed' || (state.stack === 0 && !state.css) || IN_FLIGHT.includes(state.decision)) {
         return state;

@@ -132,3 +132,42 @@ test('an unparseable side reports every fact as changed', () => {
   assert.equal(facts.treeShapeChanged, true);
   assert.equal(classify(facts), 'B');
 });
+
+test('adding or changing a JSXSpreadAttribute forces Route B', () => {
+  const after = BASE.replace('<span className="text-sm">', '<span className="text-sm" {...extra}>');
+  const facts = diffFacts(BASE, after, 'cosmetic');
+  assert.equal(facts.logicOrStructureChanged, true);
+  assert.equal(classify(facts), 'B');
+});
+
+test('changing a JSXMemberExpression tag forces Route B', () => {
+  const before = 'export function C() { return <UI.Card><UI.Title className="a">x</UI.Title></UI.Card>; }';
+  const after = 'export function C() { return <UI.Card><UI.Subtitle className="a">x</UI.Subtitle></UI.Card>; }';
+  const facts = diffFacts(before, after, 'cosmetic');
+  assert.equal(facts.treeShapeChanged, true);
+  assert.equal(classify(facts), 'B');
+});
+
+test('changing a dynamic className expression conditional forces Route B', () => {
+  const before = 'export function C({ ok }: { ok: boolean }) { return <div className={ok ? "a" : "b"} />; }';
+  const after = 'export function C({ ok }: { ok: boolean }) { return <div className={!ok ? "a" : "c"} />; }';
+  const facts = diffFacts(before, after, 'cosmetic');
+  assert.equal(facts.logicOrStructureChanged, true);
+  assert.equal(classify(facts), 'B');
+});
+
+test('changing hook arguments forces Route B', () => {
+  const before = 'import { useState } from "react"; export function C() { const [n] = useState(0); return <div className="a">{n}</div>; }';
+  const after = 'import { useState } from "react"; export function C() { const [n] = useState(1); return <div className="a">{n}</div>; }';
+  const facts = diffFacts(before, after, 'cosmetic');
+  assert.equal(facts.logicOrStructureChanged, true);
+  assert.equal(classify(facts), 'B');
+});
+
+test('changing an inline handler body forces Route B', () => {
+  const before = 'export function C() { return <button className="a" onClick={() => console.log("a")}>hi</button>; }';
+  const after = 'export function C() { return <button className="a" onClick={() => console.log("b")}>hi</button>; }';
+  const facts = diffFacts(before, after, 'cosmetic');
+  assert.equal(facts.logicOrStructureChanged, true);
+  assert.equal(classify(facts), 'B');
+});

@@ -10,10 +10,10 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import type { EditScope, MatchTier, Patch } from 'frex-shared';
 import { classifyMultiFile } from '../classifier/index.js';
-import { buildComponentContext } from '../context/index.js';
+import { buildComponentContext, buildScopePlan, enforceScopePolicy } from '../context/index.js';
 import { compose } from '../composer/index.js';
 import { jail } from '../fsjail.js';
-import { applyMultiFileEdits, describeUnmatched } from '../patcher/index.js';
+import { applyMultiFileEdits, describeUnmatched, validatePatchedSyntax } from '../patcher/index.js';
 import { resolve as resolveAnchor } from '../resolver.js';
 import { hashSource, type Session } from '../sessions.js';
 import { siblingStyles } from '../sniffer/index.js';
@@ -125,6 +125,10 @@ export async function runTurn(
   }
 
   const scopeInfo = session.scopeInfo ?? ctx.scopeInfo;
+  const globalTargetSource = scopeInfo.globalTargetFile
+    ? sources.get(scopeInfo.globalTargetFile)
+    : undefined;
+  const scopePlan = buildScopePlan(scope, scopeInfo, [...sources.keys()], globalTargetSource);
 
   const blocks = compose({
     profile: session.profile,
@@ -141,7 +145,10 @@ export async function runTurn(
     notes: pendingNotes,
   });
 
-  const allowedFiles = [...sources.keys()];
+  // Only writable files per ScopePlan are authorized for mutations; read-only context
+  // files (such as other consumers or a className-forwarding shared component in instance scope)
+  // are rejected programmatically at both schema validation and patch check boundaries.
+  const allowedFiles = [...scopePlan.writableFiles];
 
   const applied: {
     outputs: Map<string, { before: string; after: string; tiers: MatchTier[] }>;
@@ -150,16 +157,29 @@ export async function runTurn(
 
   const check = (patch: Patch): string | null => {
     const r = applyMultiFileEdits(sources, patch.edits);
-    if (r.ok) {
-      applied.outputs = r.outputs;
-      applied.tiers = r.tiers;
-      return null;
+    if (!r.ok) {
+      return (
+        `Some search blocks failed to match uniquely near ${session.range.file}:${session.range.startLine}. ` +
+        'Include the full target element (with its unique inner text or surrounding lines around that line number) so each `search` block appears EXACTLY ONCE, and copy text byte-for-byte without line-number prefixes.\n\n' +
+        describeUnmatched(r.unmatched)
+      );
     }
-    return (
-      'Some search blocks were not found exactly once in the target file(s). ' +
-      'Verify `file` matches a provided <file> or <related_file> path and copy search text byte-for-byte without line-number prefixes.\n\n' +
-      describeUnmatched(r.unmatched)
-    );
+    const candidateDiffs = [...r.outputs].map(([file, out]) => ({
+      file,
+      before: out.before,
+      after: out.after,
+    }));
+    const scopeCheck = enforceScopePolicy(scopePlan, scopeInfo, patch.edits, candidateDiffs);
+    if (!scopeCheck.ok) {
+      return scopeCheck.reason;
+    }
+    for (const [file, out] of r.outputs) {
+      const syntaxErr = validatePatchedSyntax(file, out.after);
+      if (syntaxErr) return syntaxErr;
+    }
+    applied.outputs = r.outputs;
+    applied.tiers = r.tiers;
+    return null;
   };
 
   const result = await callWithRetry(
@@ -170,11 +190,26 @@ export async function runTurn(
     handlers,
     signal,
     allowedFiles,
+    mem?.canonical,
   );
+  if (signal?.aborted) {
+    throw new TurnError('turn aborted by newer request', 'LLM_FAILED');
+  }
   defaultHistoryStore.clearNotes(session.id);
+
+  const nextCanonical = [
+    ...(mem?.canonical ?? []),
+    {
+      prompt,
+      rationale: result.patch.rationale,
+      files: result.patch.edits.map((e) => e.file),
+      kind: result.patch.kind,
+    },
+  ].slice(-12);
 
   defaultHistoryStore.setMemory(session.id, {
     history: result.history,
+    canonical: nextCanonical,
     listedHash: currentHash,
     listedHashes: currentHashes,
   });

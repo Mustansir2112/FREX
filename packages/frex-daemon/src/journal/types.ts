@@ -5,11 +5,30 @@
  */
 import crypto from 'node:crypto';
 
-export type JournalState = 'staged' | 'written' | 'committed' | 'reverted' | 'abandoned';
+export type JournalState =
+  | 'staged'
+  | 'written'
+  | 'committed'
+  | 'reverted'
+  | 'abandoned'
+  | 'recovery_required';
+
+export type TransactionPhase =
+  | 'PREPARING'
+  | 'PREPARED'
+  | 'APPLYING'
+  | 'APPLIED'
+  | 'COMMITTED'
+  | 'ROLLING_BACK'
+  | 'ROLLED_BACK'
+  | 'CONFLICTED'
+  | 'RECOVERY_REQUIRED';
 
 export type JournalEntry = {
   turnId: string;
   sessionId: string;
+  txId?: string;
+  txPhase?: TransactionPhase;
   /** Repo-relative, posix separators. */
   file: string;
   state: JournalState;

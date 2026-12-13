@@ -3,6 +3,7 @@
  *
  * docs/01-HLD.md §5, docs/03-TECH-PRIMER.md §6.
  */
+import type { MatchTier } from 'frex-shared';
 import type { WebSocket } from 'ws';
 import type { Journal } from '../journal/index.js';
 import type { Provider } from '../providers/types.js';
@@ -42,5 +43,7 @@ export type PendingPatchFile = {
 
 export type PendingPatch = {
   turnId: string;
+  route: 'A' | 'B';
+  tiers: MatchTier[];
   files: PendingPatchFile[];
 };

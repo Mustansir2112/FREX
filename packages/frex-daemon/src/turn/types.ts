@@ -3,7 +3,7 @@
  */
 import type { MatchTier, Patch, Usage } from 'frex-shared';
 import type { Route } from '../classifier/index.js';
-import type { History, Provider } from '../providers/types.js';
+import type { CanonicalTurn, History, Provider } from '../providers/types.js';
 import type { SessionStore } from '../sessions.js';
 
 export type TurnDeps = {
@@ -61,6 +61,8 @@ export class TurnError extends Error {
 
 export type SessionMemory = {
   history: History;
+  /** Provider-independent turn summary preserved across provider failover. */
+  canonical?: CanonicalTurn[];
   /** Hash of the primary file as listed in the cached history's first message. */
   listedHash: string;
   /** Hashes per context file as listed in history. */

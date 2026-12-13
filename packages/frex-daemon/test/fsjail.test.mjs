@@ -100,6 +100,12 @@ describe('blocks dangerous paths inside the root', () => {
   test('.frex — our own journal must not be client-writable', () => {
     assert.throws(() => jail(root, '.frex/journal.js'), JailViolation);
   });
+
+  test('build/tooling configs (vite.config.ts, tailwind.config.js) are blocked for writes', () => {
+    assert.throws(() => jail(root, 'vite.config.ts'), JailViolation);
+    assert.throws(() => jail(root, 'tailwind.config.js'), JailViolation);
+    assert.ok(isInsideJail(root, 'vite.config.ts', { allowAnyExtension: true }));
+  });
 });
 
 describe('enforces the extension allowlist', () => {

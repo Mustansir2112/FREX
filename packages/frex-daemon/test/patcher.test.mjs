@@ -7,6 +7,7 @@ import {
   normalizeWithMap,
   levenshtein,
   detectEol,
+  validatePatchedSyntax,
   FUZZY_PREFILTER,
 } from '../dist/index.js';
 
@@ -323,5 +324,15 @@ describe('helpers', () => {
   test('detectEol', () => {
     assert.equal(detectEol('a\r\nb'), '\r\n');
     assert.equal(detectEol('a\nb'), '\n');
+  });
+
+  test('validatePatchedSyntax rejects malformed TSX/CSS and accepts valid code', () => {
+    assert.equal(validatePatchedSyntax('src/App.tsx', 'export const X = () => <div>ok</div>;'), null);
+    assert.match(
+      validatePatchedSyntax('src/App.tsx', 'export const X = () => <div><span>unclosed</div>;'),
+      /syntax error/,
+    );
+    assert.equal(validatePatchedSyntax('src/index.css', '.btn { color: red; }'), null);
+    assert.match(validatePatchedSyntax('src/index.css', '.btn { color: red;'), /unbalanced/);
   });
 });

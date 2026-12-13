@@ -13,7 +13,7 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
         selection: state.selection,
         sessionId: frame.sessionId,
         range: frame.range,
-        stack: 0,
+        stack: frame.resumed?.stack ?? 0,
         ...(frame.scopeInfo ? { scopeInfo: frame.scopeInfo } : {}),
         ...(frame.contextFiles ? { contextFiles: frame.contextFiles } : {}),
         ...(frame.scopeInfo?.canScopeToInstance ? { scope: 'instance' as const } : {}),
@@ -41,7 +41,8 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
         usage: null,
         applied: false,
         css: null,
-        tiers: null,
+        ...(frame.instanceScoped !== undefined ? { instanceScoped: frame.instanceScoped } : {}),
+        tiers: frame.tiers ?? null,
         decision: null,
         decisionRequestId: null,
         decisionError: null,
@@ -57,7 +58,15 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
 
     case 'preview.disk':
       if (state.phase !== 'proposed' || frame.turnId !== state.turnId || state.applied) return state;
-      return { ...state, applied: true, css: null, tiers: frame.tiers, stack: state.stack + 1 };
+      return {
+        ...state,
+        applied: true,
+        css: null,
+        tiers: frame.tiers,
+        stack: state.stack + 1,
+        decision: state.decision === 'previewing' ? null : state.decision,
+        decisionRequestId: state.decision === 'previewing' ? null : state.decisionRequestId,
+      };
 
     case 'turn.done':
       if (state.phase !== 'proposed' || frame.turnId !== state.turnId) return state;

@@ -33,6 +33,7 @@ export * from './exact.js';
 export * from './normalized.js';
 export * from './fuzzy.js';
 export * from './policy.js';
+export * from './validate.js';
 
 /**
  * Applies a list of search/replace edits sequentially.

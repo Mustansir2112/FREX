@@ -34,8 +34,11 @@ export function DiskPill({ state }: { state: Proposed }) {
     );
   }
   return (
-    <span style={{ ...S.pill, ...S.pillWarn }} title="Shown as a diff only; your file is unchanged.">
-      not applied
+    <span
+      style={{ ...S.pill, ...S.pillWarn }}
+      title="Shown as a diff only; your file is unchanged until you authorize Preview on disk."
+    >
+      awaiting review — file unchanged
     </span>
   );
 }

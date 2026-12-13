@@ -203,12 +203,41 @@ test('PriorityChainProvider stops immediately on non-retryable errors and resets
     },
   ]);
 
-  await fallbackChain.proposePatch({
-    blocks: { profileBlock: '', fileBlock: '', turnBlock: '' },
+  let receivedTurnBlock = '';
+  const fallbackWithSummary = new PriorityChainProvider([
+    {
+      provider: {
+        name: 'claude',
+        async proposePatch() {
+          throw new ProviderError('HTTP 429', true);
+        },
+      },
+      model: 'claude-3-7-sonnet-20250219',
+    },
+    {
+      provider: {
+        name: 'gemini',
+        async proposePatch(req) {
+          receivedHistory = req.history;
+          receivedTurnBlock = req.blocks.turnBlock;
+          return { patch: { kind: 'cosmetic', edits: [] }, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, history: [] };
+        },
+      },
+      model: 'gemini-2.5-flash',
+    },
+  ]);
+
+  await fallbackWithSummary.proposePatch({
+    blocks: { profileBlock: '', fileBlock: '', turnBlock: '<request>make darker</request>' },
     history: [{ role: 'assistant', content: [{ type: 'tool_use' }] }],
+    canonicalHistory: [
+      { prompt: 'make button blue', rationale: 'Updated button bg.', files: ['src/Button.tsx'], kind: 'cosmetic' },
+    ],
     model: '',
     effort: 'high',
   });
   assert.deepEqual(receivedHistory, []);
+  assert.match(receivedTurnBlock, /<prior_turns_summary>/);
+  assert.match(receivedTurnBlock, /make button blue/);
 });
 

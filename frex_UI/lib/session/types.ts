@@ -18,6 +18,7 @@ import type {
 /** What the developer has decided about the previews currently on disk. */
 export type Decision =
   | null
+  | 'previewing'
   | 'accepting'
   | 'rejecting'
   | 'discarding'
@@ -81,6 +82,7 @@ export type SessionEvent =
   | { type: 'set-scope'; scope: EditScope }
   | { type: 'submit'; prompt: string; requestId: string }
   | { type: 'frame'; frame: ServerFrame }
+  | { type: 'preview'; requestId: string }
   | { type: 'accept'; requestId: string }
   | { type: 'reject'; requestId: string }
   | { type: 'discard'; requestId: string }
@@ -92,4 +94,4 @@ export type SessionEvent =
 export const initialState: SessionState = { phase: 'idle' };
 
 export const PROGRESS_TAIL = 160;
-export const IN_FLIGHT: Decision[] = ['accepting', 'rejecting', 'discarding'];
+export const IN_FLIGHT: Decision[] = ['previewing', 'accepting', 'rejecting', 'discarding'];

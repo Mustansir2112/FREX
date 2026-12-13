@@ -21,6 +21,7 @@ import type { ComponentContext } from './types.js';
 export * from './types.js';
 export * from './import-graph.js';
 export * from './usage-finder.js';
+export * from './scope-policy.js';
 
 function directImportSeeds(
   root: string,

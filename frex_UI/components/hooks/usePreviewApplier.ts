@@ -20,20 +20,22 @@ export function usePreviewApplier(
 
   useEffect(() => {
     if (!css || !anchorId || !cssTurnId || !cssSessionId) return;
+    const notifyLost = () => {
+      void sendFrame({
+        id: newRequestId(),
+        t: 'preview.lost',
+        sessionId: cssSessionId,
+        turnId: cssTurnId,
+      });
+    };
     const undoStyle = applyPreview(anchorId, css, {
       instanceScoped,
       instanceKey,
+      onInstanceMissing: notifyLost,
     });
     const unwatch = watchTarget(
       anchorId,
-      () => {
-        void sendFrame({
-          id: newRequestId(),
-          t: 'preview.lost',
-          sessionId: cssSessionId,
-          turnId: cssTurnId,
-        });
-      },
+      notifyLost,
       document,
       instanceScoped ? instanceKey : null,
     );

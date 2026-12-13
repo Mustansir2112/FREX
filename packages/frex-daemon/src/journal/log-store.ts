@@ -5,7 +5,14 @@ import fs from 'node:fs';
 import type { JournalEntry } from './types.js';
 
 export function appendJournalEntry(logFile: string, entry: JournalEntry): void {
-  fs.appendFileSync(logFile, `${JSON.stringify(entry)}\n`);
+  const line = `${JSON.stringify(entry)}\n`;
+  const fd = fs.openSync(logFile, 'a');
+  try {
+    fs.writeSync(fd, line);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**

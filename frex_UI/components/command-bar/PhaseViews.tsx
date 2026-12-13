@@ -43,11 +43,17 @@ export function ErrorView({
   message: string;
 }) {
   const [pairToken, setPairToken] = useState('');
+  const [pairPort, setPairPort] = useState('9999');
 
   const submitPair = () => {
     const t = pairToken.trim();
+    const p = Number(pairPort);
     if (t && /^[0-9a-f]{64}$/i.test(t)) {
-      window.dispatchEvent(new CustomEvent('frex:manual-pair', { detail: t }));
+      window.dispatchEvent(
+        new CustomEvent('frex:manual-pair', {
+          detail: Number.isInteger(p) && p >= 1 && p <= 65535 ? { token: t, port: p } : t,
+        }),
+      );
     }
   };
 
@@ -59,9 +65,28 @@ export function ErrorView({
       {code === 'TRANSPORT' && (
         <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(239,68,68,0.2)' }}>
           <div style={{ fontSize: 11, opacity: 0.85, marginBottom: 6 }}>
-            If auto-pairing didn't run, paste the token from your <code>npm run daemon</code> terminal:
+            If auto-pairing didn't run, enter port and paste the token from your <code>npm run daemon</code> terminal:
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              value={pairPort}
+              onChange={(e) => setPairPort(e.target.value)}
+              aria-label="Daemon port"
+              title="Daemon WebSocket port (default 9999)"
+              style={{
+                width: 68,
+                padding: '5px 6px',
+                borderRadius: 4,
+                border: '1px solid rgba(255,255,255,0.2)',
+                background: 'rgba(0,0,0,0.3)',
+                color: '#fff',
+                fontFamily: 'monospace',
+                fontSize: 11,
+              }}
+            />
             <input
               type="text"
               placeholder="Paste 64-char token (e.g. cf7f664c...)"

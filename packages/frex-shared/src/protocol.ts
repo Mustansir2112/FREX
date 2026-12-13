@@ -16,6 +16,7 @@ import type {
 } from './domain.js';
 
 export const PROTOCOL_VERSION = 1;
+export const MAX_PROMPT_CHARS = 32_768;
 
 export type Usage = {
   inputTokens: number;
@@ -94,7 +95,7 @@ export type ErrorCode =
  */
 export type MatchTier = 1 | 2 | 3;
 
-export type NoticeKind = 'external-edit' | 'build-error' | 'orphan-journal';
+export type NoticeKind = 'external-edit' | 'build-error' | 'orphan-journal' | 'preview-lost';
 
 type Frame<T extends string> = { v: number; id: string; t: T };
 
@@ -104,6 +105,7 @@ export type ClientFrame =
   | (Frame<'session.open'> & { selection: Selection })
   | (Frame<'session.resume'> & { sessionId: string })
   | (Frame<'turn.submit'> & { sessionId: string; prompt: string; scope?: EditScope })
+  | (Frame<'turn.preview'> & { sessionId: string; turnId: string })
   | (Frame<'turn.accept'> & { sessionId: string; turnId: string })
   | (Frame<'turn.reject'> & { sessionId: string; turnId: string })
   | (Frame<'turn.abort'> & { sessionId: string; turnId: string })
@@ -120,9 +122,21 @@ export type ServerFrame =
       profile: ProjectProfile;
       scopeInfo?: ScopeAvailability;
       contextFiles?: string[];
+      resumed?: {
+        stack: number;
+        pendingTurnId?: string;
+        route?: 'A' | 'B';
+        applied?: boolean;
+      };
     })
   | (Frame<'turn.delta'> & { turnId: string; text: string })
-  | (Frame<'turn.patch'> & { turnId: string; patch: Patch; route: 'A' | 'B' })
+  | (Frame<'turn.patch'> & {
+      turnId: string;
+      patch: Patch;
+      route: 'A' | 'B';
+      tiers?: MatchTier[];
+      instanceScoped?: boolean;
+    })
   | (Frame<'preview.css'> & { turnId: string; css: string; instanceScoped?: boolean })
   | (Frame<'preview.disk'> & { turnId: string; files: string[]; tiers: MatchTier[] })
   | (Frame<'turn.committed'> & { turnId: string; files: string[] })
@@ -140,17 +154,69 @@ export type ServerFrameType = ServerFrame['t'];
 export const CLOSE_AUTH_FAILED = 4001;
 export const CLOSE_PROTOCOL_MISMATCH = 4002;
 
+const isNonEmptyStr = (v: unknown, max = 16_384): v is string =>
+  typeof v === 'string' && v.length > 0 && v.length <= max;
+
+const isOptStr = (v: unknown, max = 16_384): boolean =>
+  v === undefined || (typeof v === 'string' && v.length <= max);
+
+const isScope = (v: unknown): boolean =>
+  v === undefined || v === 'auto' || v === 'instance' || v === 'global';
+
 /**
  * Narrow untrusted JSON to a ClientFrame shape.
  *
  * This is the boundary between "bytes off a socket" and "typed frame", so it
- * validates structurally rather than trusting the cast. It checks shape only;
- * per-command field validation belongs in each handler.
+ * validates frame type AND required payload fields structurally rather than
+ * trusting casts.
  */
 export function isClientFrame(x: unknown): x is ClientFrame {
   if (typeof x !== 'object' || x === null) return false;
   const f = x as Record<string, unknown>;
-  return typeof f.t === 'string' && typeof f.id === 'string' && typeof f.v === 'number';
+  if (typeof f.v !== 'number' || !Number.isInteger(f.v)) return false;
+  if (!isNonEmptyStr(f.id, 256) || !isNonEmptyStr(f.t, 64)) return false;
+
+  switch (f.t) {
+    case 'hello':
+      return typeof f.token === 'string' && f.token.length <= 256;
+    case 'echo':
+      return f.payload === undefined || (typeof f.payload === 'string' && f.payload.length <= MAX_PROMPT_CHARS);
+    case 'session.open': {
+      const sel = f.selection as Record<string, unknown> | undefined;
+      return (
+        typeof sel === 'object' &&
+        sel !== null &&
+        isAnchor(sel.anchor) &&
+        typeof sel.domTag === 'string' &&
+        typeof sel.rect === 'object' &&
+        sel.rect !== null
+      );
+    }
+    case 'session.resume':
+      return isNonEmptyStr(f.sessionId, 256);
+    case 'turn.submit':
+      return (
+        isNonEmptyStr(f.sessionId, 256) &&
+        typeof f.prompt === 'string' &&
+        f.prompt.length <= MAX_PROMPT_CHARS &&
+        isScope(f.scope)
+      );
+    case 'turn.preview':
+    case 'turn.accept':
+    case 'turn.reject':
+    case 'preview.lost':
+      return isNonEmptyStr(f.sessionId, 256) && isNonEmptyStr(f.turnId, 256);
+    case 'turn.abort':
+      return isNonEmptyStr(f.sessionId, 256) && isOptStr(f.turnId, 256);
+    case 'config.set': {
+      const cfg = f.config as Record<string, unknown> | undefined;
+      return typeof cfg === 'object' && cfg !== null && Array.isArray(cfg.providers);
+    }
+    case 'config.get':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /** Anchors are re-validated server-side; never trust the browser's copy. */

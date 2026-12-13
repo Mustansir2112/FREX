@@ -1,28 +1,18 @@
 /**
  * Route A: approximate a cosmetic patch by injecting scoped CSS into the page.
  *
- * Scoping by data-frex-id rather than by class is what makes this survive a
- * React re-render: the attribute is baked into the source by the Vite plugin,
- * so a re-rendered element still carries it and the rule still matches. The
- * original design swapped className, which the next render silently undid.
- *
- * When editing in instance-scoped mode (e.g. changing one button's color on a
- * single page while <Button> is a global component), a temporary
- * `data-frex-preview-target` attribute is applied ONLY to the target instance so
- * sibling instances on the same page are not visually altered during preview.
+ * Fail-closed instance scoping:
+ * When `instanceScoped === true`, FREX MUST target ONLY the selected DOM node
+ * via `data-frex-preview-target`. If `instanceKey` is missing or no longer
+ * matches a live DOM element, applyPreview refuses to apply CSS rather than
+ * silently broadening the style change to every matching `[data-frex-id]` node.
  */
 import { ATTR_ID } from 'frex-shared';
 
 const STYLE_ID = 'frex-preview-style';
 const PREVIEW_TARGET_ATTR = 'data-frex-preview-target';
 
-/**
- * Anchor ids are 8 hex characters (sha1 of file:tag:ordinal, truncated). This
- * value is interpolated into a CSS selector, so anything else is rejected
- * outright rather than escaped — no legitimate id ever needs escaping.
- */
 const ANCHOR_ID_RE = /^[0-9a-f]{8}$/;
-
 const UNSAFE_CSS_RE = /[{}@]|\/\*|url\s*\(/i;
 
 function normalizeDeclarations(declarations: string): string {
@@ -52,6 +42,8 @@ export type PreviewOptions = {
   instanceScoped?: boolean;
   instanceKey?: string | null;
   doc?: Document;
+  /** Called immediately if instanceScoped was requested but target element could not be located. */
+  onInstanceMissing?: () => void;
 };
 
 /** Inject the rule. Returns a cleanup that removes it (and any instance marker). */
@@ -63,25 +55,30 @@ export function applyPreview(
   const isDoc = typeof (docOrOpts as Document).createElement === 'function';
   const opts = isDoc ? null : (docOrOpts as PreviewOptions);
   const doc = isDoc ? (docOrOpts as Document) : (opts?.doc ?? document);
-  const instanceScoped = Boolean(opts?.instanceScoped && opts?.instanceKey);
+  const wantsInstanceScope = Boolean(opts?.instanceScoped);
   const instanceKey = opts?.instanceKey ?? null;
 
   let markedEl: Element | null = null;
-  let effectiveInstanceScoped = false;
 
-  if (instanceScoped && instanceKey) {
-    try {
-      markedEl = doc.querySelector(instanceKey);
-      if (markedEl) {
-        markedEl.setAttribute(PREVIEW_TARGET_ATTR, anchorId);
-        effectiveInstanceScoped = true;
+  if (wantsInstanceScope) {
+    if (instanceKey) {
+      try {
+        markedEl = doc.querySelector(instanceKey);
+      } catch {
+        markedEl = null;
       }
-    } catch {
-      markedEl = null;
     }
+    // Fail-closed: NEVER fall back to global [data-frex-id] when instance isolation was requested.
+    if (!markedEl) {
+      const existing = doc.getElementById(STYLE_ID);
+      if (existing) existing.remove();
+      opts?.onInstanceMissing?.();
+      return () => {};
+    }
+    markedEl.setAttribute(PREVIEW_TARGET_ATTR, anchorId);
   }
 
-  const css = scopedCss(anchorId, declarations, effectiveInstanceScoped);
+  const css = scopedCss(anchorId, declarations, wantsInstanceScope);
   if (!css) {
     if (markedEl) markedEl.removeAttribute(PREVIEW_TARGET_ATTR);
     return () => {};
@@ -90,8 +87,6 @@ export function applyPreview(
   const el = doc.getElementById(STYLE_ID) ?? doc.createElement('style');
   el.id = STYLE_ID;
   el.textContent = css;
-  // Appended last so that, at equal specificity, document order favours us —
-  // belt and braces alongside !important, since Vite injects styles at runtime too.
   doc.head.append(el);
 
   return () => {
@@ -108,10 +103,19 @@ export function watchTarget(
   onLost: () => void,
   doc: Document = document,
   instanceKey?: string | null,
+  instanceScoped = false,
 ): () => void {
   if (!ANCHOR_ID_RE.test(anchorId)) return () => {};
   const selector = `[${ATTR_ID}="${anchorId}"]`;
   const present = () => {
+    if (instanceScoped) {
+      if (!instanceKey) return false;
+      try {
+        return !!doc.querySelector(instanceKey);
+      } catch {
+        return false;
+      }
+    }
     if (instanceKey) {
       try {
         if (doc.querySelector(instanceKey)) return true;
