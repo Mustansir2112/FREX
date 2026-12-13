@@ -14,6 +14,7 @@
 import { parse } from '@babel/parser';
 import _traverse from '@babel/traverse';
 import crypto from 'node:crypto';
+import path from 'node:path';
 
 // @babel/traverse is CJS; under ESM the callable lands on `.default`.
 // Bundlers differ on whether they unwrap it, so handle both.
@@ -55,7 +56,9 @@ export function anchorId(rel: string, tag: string, ordinal: number): string {
 
 /** Normalize an absolute path to a repo-relative posix path. */
 export function toRelPosix(root: string, abs: string): string {
-  const rel = abs.startsWith(root) ? abs.slice(root.length) : abs;
+  const resRoot = path.resolve(root);
+  const resAbs = path.resolve(abs);
+  const rel = path.relative(resRoot, resAbs);
   return rel.replace(/^[\\/]+/, '').split('\\').join('/');
 }
 

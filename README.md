@@ -1,39 +1,36 @@
 # FREX
 
 Click an element in your running React app, describe the change in plain
-language, and get the edit applied to your actual source file — reviewable,
-and revertible with one click.
+language, and get the edit applied to your actual source files — reviewable,
+instance-aware, and revertible with one click.
 
-FREX is three pieces that talk to each other locally. Nothing leaves your
-machine except the prompt itself, and only to your configured model provider (Groq / Gemini), only from the daemon.
+FREX is four pieces that talk to each other locally. Nothing leaves your
+machine except the prompt context itself, and only to your configured AI
+provider(s) in user-defined priority order directly from the daemon.
 
 | Piece | What it does |
 |---|---|
-| `packages/frex-plugin` | A Vite plugin. During dev only, it tags every JSX element with its source location so the browser can map a clicked node back to a line of code. |
-| `packages/frex-daemon` | A local Node process. Owns the API key, resolves what you clicked to a source range, calls the model, applies the patch, and journals every write so it can be undone. |
-| `frex_UI` | A browser extension. The element picker and the command bar. |
-| `packages/frex-shared` | Types both sides import, so a protocol mismatch is a compile error rather than a silent runtime no-op. |
+| `packages/frex-plugin` | A Vite plugin. During dev only, it tags every JSX element with its source location so the browser can map clicked DOM nodes (and React Fiber call sites) back to source. |
+| `packages/frex-daemon` | A local Node process. Owns the API keys, resolves multi-file component dependencies & blast radius, manages priority-based LLM failover (`Claude -> Gemini -> GPT -> Groq`), validates patches across files, and journals every write for atomic rollback. |
+| `frex_UI` | A Chrome MV3 browser extension. The element picker, React Fiber call-site inspector, draggable CommandBar with Scope Toggle (`This instance` vs `Global`), diff viewer, and in-browser BYOK Settings UI. |
+| `packages/frex-shared` | Types and wire protocol definitions shared across daemon and extension. |
 
-The design docs are in [docs/](docs/) — start with
-[docs/README.md](docs/README.md). If you want to understand the code itself,
-[docs/04-CODE-WALKTHROUGH.md](docs/04-CODE-WALKTHROUGH.md) goes file by file
-and explains the library calls as it goes.
+Design documentation lives in [docs/](docs/) — start with
+[docs/README.md](docs/README.md), [ARCHITECTURE.md](ARCHITECTURE.md), or
+[docs/04-CODE-WALKTHROUGH.md](docs/04-CODE-WALKTHROUGH.md).
 
-## Status
+## Key Capabilities
 
-All 8 build phases are implemented and tested. Known gaps:
-
-- `shouldAcceptFuzzy` in `packages/frex-daemon/src/patcher.ts` is not
-  implemented. It only affects the last-resort fuzzy match tier; a turn that
-  reaches it fails with an error instead of applying anything.
-- Route A (the instant CSS preview) is covered by tests but has not been
-  exercised in a real browser.
+- **Multi-Provider Priority Failover (`Claude -> Gemini -> GPT -> Groq`)**: Configure API keys directly inside the extension via the **⚙️ Settings** modal or the Chrome Extension Options page (or `.env` / `~/.frex/config.json`). If a provider hits rate limits (429), quota exhaustion, or auth errors, FREX automatically fails over to the next active provider without losing conversation history. Models are locked to optimal verified defaults (`claude-3-7-sonnet-20250219`, `gemini-2.5-flash`, `gpt-4o`, `qwen/qwen3.8-27b`).
+- **Segregated Multi-File Component Support**: Automatically traces relative imports and barrel re-exports (`index.ts`) across component definitions, style modules (`.styles.ts`, `.module.css`), custom hooks, types, and caller pages up to depth 2, supporting atomic multi-file patches and full multi-file rollbacks.
+- **Instance-Scoped vs. Global Edits**: Recovers the React Fiber call-site chain even when global components (`<Button>`) do not spread `...props`. Computes component blast radius across the project and lets you toggle **This instance** (edits the call site without mutating sibling pages; Route A previews highlight only that exact DOM node) vs. **Global** (updates the shared component definition).
+- **Draggable CommandBar & Two-Phase Preview**: Drag the CommandBar header anywhere on screen (persisted per session) to inspect underneath.
 
 ## Requirements
 
 - Node 20+
 - A Chromium browser (Firefox works too — build with `-b firefox`)
-- A free Groq API key (`GROQ_API_KEY`) or Gemini API key (`GEMINI_API_KEY`), for anything that calls the model
+- At least one API key (**Anthropic Claude**, **Google Gemini**, **OpenAI GPT**, or **Groq**) entered via the extension's **⚙️ Settings** UI (or environment variables / `~/.frex/config.json`)
 
 ## Setup
 
@@ -42,32 +39,15 @@ npm install
 npm run build:all
 ```
 
-Put your API key somewhere the daemon can find it. Either an environment
-variable:
+### Configuring API Keys (Zero File Editing Required)
 
-```bash
-export GROQ_API_KEY=gsk_...
-# or: export GEMINI_API_KEY=AIzaSy...
-```
+Open the FREX CommandBar in your browser and click the **⚙️ Settings** icon (or open **Extension options** from `chrome://extensions`). Add one or more keys, toggle providers on/off, reorder priorities with `▲`/`▼`, and click **Save & Apply** — keys persist in `chrome.storage.local` and sync to the daemon automatically.
 
-or `~/.frex/config.json`, which also lets you change the model and effort:
+For headless CLI/testing setups, `.env` or `~/.frex/config.json` is also supported (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`).
 
-```json
-{
-  "groqApiKey": "gsk_...",
-  "model": "llama-3.3-70b-versatile"
-}
-```
-
-The environment variable wins if both are set. **The key never leaves the
-daemon** — not into a frame, not into a log, and never to the extension.
-
-Without a key everything except the model call still works: picking,
-anchoring, and source resolution. `turn.submit` reports `NO_API_KEY`.
+Without any key configured, picking, anchoring, and multi-file source resolution still work; `turn.submit` reports `NO_API_KEY`.
 
 ## Running it
-
-Four things, in this order. The order matters for step 3 — see below.
 
 **1. Start the daemon.**
 
@@ -75,9 +55,7 @@ Four things, in this order. The order matters for step 3 — see below.
 npm run daemon
 ```
 
-It mints a fresh pairing token, writes `~/.frex/daemon-9999.json`, and prints
-a banner. Use `--port` if 9999 is taken, and `--root <dir>` to point it at
-your own project instead of the bundled fixture.
+It mints a fresh pairing token, writes `~/.frex/daemon-9999.json`, and prints a banner. Use `--port` if 9999 is taken, and `--root <dir>` to point it at your own project instead of the bundled fixture.
 
 **2. Load the extension.**
 
@@ -85,9 +63,9 @@ your own project instead of the bundled fixture.
 npm run ext
 ```
 
-WXT opens a browser with the extension loaded. To load it manually instead:
-`npm run build -w frex-extension`, then in `chrome://extensions` turn on
-Developer mode and "Load unpacked" → `frex_UI/.output/chrome-mv3`.
+To load manually or build the distributable Chrome Web Store package:
+- `npm run build -w frex-extension` → Load unpacked from `frex_UI/dist-ext` (or `frex_UI/.output/chrome-mv3`).
+- `npm run zip -w frex-extension` → Generates `frex_UI/.output/frex-extension-0.0.0-chrome.zip`.
 
 **3. Start your dev server — after the daemon.**
 
@@ -95,13 +73,7 @@ Developer mode and "Load unpacked" → `frex_UI/.output/chrome-mv3`.
 npm run fixture
 ```
 
-The plugin reads the daemon's lockfile when the dev server boots and injects
-the token into the page. Start the dev server first and it finds no lockfile,
-so the extension never gets a token and the connection dot stays red. Restart
-the dev server and it pairs.
-
-To use your own project instead of the fixture, add the plugin to its Vite
-config — **before** the React plugin, which compiles JSX away:
+The Vite plugin reads `~/.frex/daemon-<port>.json` when serving HTML so the extension auto-pairs. In your own project, place `frex()` **before** `react()` in `vite.config.ts`:
 
 ```ts
 import { frex } from 'frex-plugin';
@@ -111,76 +83,41 @@ export default defineConfig({
 });
 ```
 
-and run the daemon with `--root` pointing at that project.
-
 **4. Use it.**
 
-Open the app, press **Ctrl+Shift+F** (or click the toolbar icon) to arm the
-picker. Hover to highlight, `↑`/`↓` to select a parent or come back down,
-click to pick. Type what you want changed and press Enter.
+Press **Ctrl+Shift+F** (or click the toolbar icon) to arm the picker. Hover to highlight, `↑`/`↓` to walk parent elements, click to select. Choose **This instance** or **Global** when editing a shared component, describe your change, review the diff/preview, and click **Accept** or **Reject**.
 
 ## What happens to your files
 
-FREX writes to your source files before you accept anything. That is
-deliberate — it is the only way to show you the change actually rendering —
-and the command bar always says which state you are in:
+FREX uses a two-phase commit model with an on-disk transaction journal (`.frex/journal.jsonl`):
 
-- **preview only — file unchanged** — a CSS approximation is painted over the
-  page. Your file has not been touched.
-- **file modified** — the edit is in your file right now. Vite has
-  hot-reloaded it.
-- **fuzzy match — review** — the model's search text did not match exactly and
-  was located by similarity. Read the diff before accepting.
+- **preview only — file unchanged** — Route A injects scoped CSS onto the live page (`[data-frex-preview-target]` for instance scope or `[data-frex-id]` for global scope). No files are touched until you click **Accept**.
+- **file modified** — Route B (structural changes, prop changes, or multi-file edits) writes to disk via `.frex/tmp` atomic staging so Vite HMR hot-reloads the real code.
+- **fuzzy match — review** — search text was matched by similarity (Tier 3); review the diff before accepting.
 
-**Accept** keeps the change. **Reject** restores the exact original bytes.
-Refinements stack, so **Undo step** peels off one and **Discard all** unwinds
-the session. Closing the bar with anything pending discards it rather than
-leaving it behind.
-
-Three guarantees, each covered by a test:
-
-- FREX never overwrites an edit you made yourself. If you change the file
-  while the model is working, or after a preview, the write or the revert is
-  refused and the bar tells you why.
-- A patch applies completely or not at all.
-- If the model's search text matches more than one place, that is a failure.
-  No tier is allowed to guess which one you meant.
-
-Originals and a journal live in `.frex/` inside your project, which ignores
-itself via its own `.gitignore`. If the daemon is killed mid-review, the next
-start reports what was left behind and offers `--revert-orphans` or
-`--keep-orphans`.
+**Accept** commits every file edited in the session. **Reject** / **Discard all** restores exact original bytes atomically across all files touched in the turn (`Journal.rollbackTurn`), refusing if you edited any of those files manually in the meantime.
 
 ## Tests
 
 ```bash
-npm test
+npm run test -w frex-shared
+npm run test -w frex-plugin
+npm run test -w frex-extension
 ```
 
-Runs the plugin and daemon suites (`node:test`), the extension suite (Vitest +
-happy-dom), and three checks against real processes: server-side rendering of
-the annotated fixture, the full token-pairing chain, and a Route B write
-against a live Vite dev server to confirm HMR actually sees an atomic rename.
+And for daemon non-network unit/integration tests:
 
-`npm run smoke:live` makes one real API call. It needs a key, costs money, and
-is deliberately not part of `npm test`.
+```bash
+node --test packages/frex-daemon/test/classifier.test.mjs packages/frex-daemon/test/composer.test.mjs packages/frex-daemon/test/config.test.mjs packages/frex-daemon/test/context.test.mjs packages/frex-daemon/test/fallback.test.mjs packages/frex-daemon/test/fsjail.test.mjs packages/frex-daemon/test/journal.test.mjs packages/frex-daemon/test/multifile-turn.test.mjs packages/frex-daemon/test/patcher.test.mjs packages/frex-daemon/test/priority-chain.test.mjs packages/frex-daemon/test/resolver.test.mjs packages/frex-daemon/test/security.test.mjs packages/frex-daemon/test/sessions.test.mjs packages/frex-daemon/test/sniffer.test.mjs packages/frex-daemon/test/turn.test.mjs
+```
+
+Note: Socket/loopback server integration tests (`server.test.mjs`, `turn-server.test.mjs`) require binding/connecting to local sockets.
 
 ## Security model
 
-Four independent locks, because no single one is sufficient. The details are
-in [docs/01-HLD.md](docs/01-HLD.md) §2, and the code is in
-`packages/frex-daemon/src/security.ts` and `fsjail.ts`.
+Four independent locks (`packages/frex-daemon/src/security.ts` and `fsjail.ts`):
 
-1. The daemon binds loopback only — both `127.0.0.1` and `::1`, never
-   `0.0.0.0`.
-2. Connections must come from a loopback page or an extension origin, and the
-   `Host` header must be a loopback literal, which defeats DNS rebinding.
-3. A 256-bit token, minted per daemon run, compared in constant time. It
-   reaches the browser only by being injected into pages your own dev server
-   served.
-4. Every path is resolved through a jail: inside the project root after
-   symlinks are resolved, never `.git`, `node_modules` or `.frex`, and only
-   source and stylesheet extensions.
-
-The daemon never executes anything from your project. `tailwind.config.ts` and
-`package.json` are read as text, never imported.
+1. **Loopback bind only**: `127.0.0.1` and `::1`, never `0.0.0.0`.
+2. **Strict Origin & Host lock**: Only `http://localhost:*`, `http://127.0.0.1:*`, and extension origins with literal loopback `Host` headers are permitted.
+3. **256-bit Pairing Token**: Minted per daemon run, compared in constant time.
+4. **Path Jail (`jail()`)**: Every read/write path in multi-file context resolution and patching is `realpath`-checked inside the project root, never touches `.git`, `node_modules`, or `.frex`, and only permits source/stylesheet extensions.

@@ -10,7 +10,8 @@
  */
 import type { Anchor, Selection } from 'frex-shared';
 import { ancestorChain, isOwnUi, nearestAnchored, parentAnchored, readAnchor, syntheticAnchor } from './anchor.js';
-import { domSketch, probeComputed, rectOf } from './probe.js';
+import { readCallSiteChain } from './fiber.js';
+import { computeInstanceKey, domSketch, probeComputed, rectOf } from './probe.js';
 
 export type PickerState = {
   armed: boolean;
@@ -117,6 +118,8 @@ export class Picker {
     const target = this.resolveTarget();
     if (!target) return null;
     const anchor = readAnchor(target) ?? syntheticAnchor(target);
+    const callSiteChain = readCallSiteChain(target);
+    const instanceKey = computeInstanceKey(target);
     return {
       anchor,
       rect: rectOf(target),
@@ -124,6 +127,8 @@ export class Picker {
       domSketch: domSketch(target),
       ancestors: ancestorChain(target),
       domTag: target.tagName.toLowerCase(),
+      ...(callSiteChain.length > 0 ? { callSiteChain } : {}),
+      ...(instanceKey ? { instanceKey } : {}),
     };
   }
 

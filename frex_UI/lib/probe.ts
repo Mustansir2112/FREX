@@ -41,6 +41,45 @@ export function rectOf(el: Element): Rect {
 }
 
 /**
+ * Compute a deterministic structural CSS selector path uniquely identifying this
+ * exact DOM instance (e.g., `body > div:nth-of-type(1) > button:nth-of-type(2)`).
+ * Used to scope Route A CSS previews to a single instance when multiple DOM
+ * nodes share the same source anchor.
+ */
+export function computeInstanceKey(el: Element): string {
+  const parts: string[] = [];
+  let cur: Element | null = el;
+  let depth = 0;
+
+  while (cur && cur.nodeType === 1 && depth < 32) {
+    const tag = cur.tagName.toLowerCase();
+    if (tag === 'html') break;
+    if (tag === 'body') {
+      parts.unshift('body');
+      break;
+    }
+
+    const parent: Element | null = cur.parentElement;
+    if (!parent) {
+      parts.unshift(tag);
+      break;
+    }
+
+    let sameTagIndex = 1;
+    let sib = cur.previousElementSibling;
+    while (sib) {
+      if (sib.tagName.toLowerCase() === tag) sameTagIndex++;
+      sib = sib.previousElementSibling;
+    }
+    parts.unshift(`${tag}:nth-of-type(${sameTagIndex})`);
+    cur = parent;
+    depth++;
+  }
+
+  return parts.join(' > ') || el.tagName.toLowerCase();
+}
+
+/**
  * A shallow structural sketch of the element: tags and classes, no data
  * attributes, truncated. Gives the model the shape of the subtree without
  * pasting the whole rendered DOM into the prompt.

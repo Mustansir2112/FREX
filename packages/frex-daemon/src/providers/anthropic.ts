@@ -5,7 +5,7 @@
 import type { Usage } from 'frex-shared';
 import { PROPOSE_PATCH_TOOL, SYSTEM_PROMPT, stripLineNumbers, type ComposedBlocks } from '../composer.js';
 import {
-  EMPTY_USAGE,
+  allowedFilesFromBlocks,
   ProviderError,
   toPatch,
   type PatchRequest,
@@ -117,23 +117,24 @@ export class AnthropicProvider implements Provider {
         const { done, value } = await reader.read();
         if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
         const parts = buffer.split('\n\n');
         buffer = parts.pop() ?? '';
 
         for (const part of parts) {
           const lines = part.split('\n');
           let eventType = '';
-          let dataStr = '';
+          const dataLines: string[] = [];
 
           for (const line of lines) {
             if (line.startsWith('event:')) {
               eventType = line.slice(6).trim();
             } else if (line.startsWith('data:')) {
-              dataStr = line.slice(5).trim();
+              dataLines.push(line.slice(5).trim());
             }
           }
 
+          const dataStr = dataLines.join('\n');
           if (!dataStr) continue;
 
           let data: any;
@@ -141,6 +142,12 @@ export class AnthropicProvider implements Provider {
             data = JSON.parse(dataStr);
           } catch {
             continue;
+          }
+
+          if (eventType === 'error') {
+            const errType = data.error?.type ?? '';
+            const retryable = errType === 'overloaded_error' || errType === 'rate_limit_error' || errType === 'api_error';
+            throw new ProviderError(`Anthropic stream error: ${data.error?.message || dataStr}`, retryable);
           }
 
           if (eventType === 'message_start' && data.message?.usage) {
@@ -193,7 +200,8 @@ export class AnthropicProvider implements Provider {
       );
     }
 
-    const result = toPatch(parsed, targetFile, stripLineNumbers);
+    const allowed = req.allowedFiles ? new Set(req.allowedFiles) : allowedFilesFromBlocks(req.blocks);
+    const result = toPatch(parsed, targetFile, stripLineNumbers, allowed.size > 0 ? allowed : undefined);
     if ('error' in result) {
       throw new ProviderError(`invalid patch from Anthropic: ${result.error}`, true);
     }

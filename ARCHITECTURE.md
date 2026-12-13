@@ -2,13 +2,15 @@
 
 ## 1. Overview & Clean Architecture Principles
 
-FREX (Visual-to-Code LLM Frontend Agent) bridges browser DOM inspection directly to local source file manipulation. This document outlines the SOLID refactoring structure across `packages/frex-daemon`, `frex_UI`, `packages/frex-shared`, and `packages/frex-plugin`.
+FREX (Visual-to-Code LLM Frontend Agent) bridges browser DOM & React Fiber inspection directly to safe multi-file local source manipulation. This document outlines the SOLID module architecture across `packages/frex-daemon`, `frex_UI`, `packages/frex-shared`, and `packages/frex-plugin`.
 
 ```mermaid
 graph TD
     subgraph Browser ["Browser World"]
-        P[Target Web App + Vite] -->|data-frex-* attributes| EXT[Content Script / Shadow DOM]
-        EXT -->|browser.runtime RPC| BG[Background Worker]
+        P[Target Web App + Vite + React] -->|data-frex-* + React Fiber| EXT[Content Script / Shadow DOM]
+        EXT -->|Settings / Options| CFGUI[SettingsModal & Options Page]
+        CFGUI -->|chrome.storage.local| BG[Background Worker]
+        EXT -->|browser.runtime RPC| BG
     end
 
     subgraph Transport ["Transport Layer"]
@@ -19,12 +21,14 @@ graph TD
     subgraph CoreDaemon ["Daemon Application Layer"]
         SVR --> SES[Session Handler]
         SVR --> TRN[Turn Coordinator]
+        SES --> CTX[Context & Usage Analyzer]
+        TRN --> CTX
         TRN --> COMP[Composer]
-        TRN --> PROV[LLM Provider - Groq / Gemini]
-        TRN --> PATCH[3-Tier Patcher]
-        TRN --> CLAS[Route Classifier]
-        TRN --> SNIFF[Project Sniffer]
-        SVR --> JRN[Write Journal & Transactions]
+        TRN --> PROV[PriorityChainProvider: Claude -> Gemini -> GPT -> Groq]
+        TRN --> PATCH[Multi-File 3-Tier Patcher]
+        TRN --> CLAS[Multi-File Route Classifier]
+        SES --> SNIFF[Project Sniffer]
+        SVR --> JRN[Multi-File Write Journal]
     end
 
     subgraph Storage ["Filesystem & Persistence"]
@@ -41,16 +45,22 @@ graph TD
 
 ### `packages/frex-daemon/src`
 
+#### `context/` (Multi-File Component Graph & Blast Radius)
+- **`types.ts`**: Budgets (`MAX_CONTEXT_FILES`, `MAX_CONTEXT_CHARS`, `MAX_IMPORT_DEPTH`, `SCAN_FILE_LIMIT`, `SCAN_DEPTH`) and `ContextFile` / `ComponentContext` types.
+- **`import-graph.ts`**: Babel static import/export extractor (`extractImports`), jailed module path resolver (`resolveModulePath`, `normalizeToRel`), 1-hop barrel follower (`resolveComponentDefinition`), and bounded dependency BFS (`gatherRelatedFiles`).
+- **`usage-finder.ts`**: Bounded source walker (`findComponentUsages`) counting how many project files import a shared component for instance-vs-global scoping.
+- **`index.ts`**: `buildComponentContext()` unifying call-site chains, component definitions, segregated style/type/hook files, and `ScopeAvailability`.
+
 #### `classifier/` (Route A vs Route B Selection)
 - **`types.ts`**: Data types (`DiffFacts`, `Route`, `COSMETIC_ATTRS`).
 - **`ast-diff.ts`**: Babel AST parser and structural comparator extracting changes to imports, hooks, elements, identifiers, attributes, and text nodes.
-- **`policy.ts`**: Pure routing policy enforcing the asymmetry rule: Route B is always correct; only verified cosmetic edits with valid CSS declarations route to A.
+- **`policy.ts`**: `classify()` and `classifyMultiFile()` enforcing the asymmetry rule: multi-file patches or edits outside the anchored file always route to B; only single-file verified cosmetic edits on the anchor file with valid CSS route to A.
 - **`index.ts`**: Public module barrel.
 
 #### `composer/` (Deterministic Prompt Assembly)
-- **`contracts.ts`**: Frozen `SYSTEM_PROMPT` and `PROPOSE_PATCH_TOOL` JSON Schema definitions.
+- **`contracts.ts`**: Frozen `SYSTEM_PROMPT` (including multi-file & `<scope>` rules), `PROPOSE_PATCH_TOOL` JSON Schema (`strict: true`, `edits[].file` required), and `ComposeInput`.
 - **`line-numbers.ts`**: Numbered listing generator (`numberLines`) and prefix stripper (`stripLineNumbers`).
-- **`formatters.ts`**: Deterministic XML block formatters (`buildProfileBlock`, `buildFileBlock`, `buildTurnBlock`) sorted for prefix caching.
+- **`formatters.ts`**: Deterministic XML block formatters (`buildProfileBlock`, `buildFileBlock` with `<related_file>`, `buildTurnBlock` with `<call_site_chain>`, `<scope>`, and multi-file `<current_file>`) sorted for prompt prefix caching.
 - **`index.ts`**: `compose()` entry point.
 
 #### `patcher/` (3-Tier Text Replacement Engine)
@@ -60,7 +70,7 @@ graph TD
 - **`normalized.ts`**: Tier 2 matcher normalizing line endings and whitespace while tracking exact source byte offsets (`normalizeWithMap`, `normalizedMatch`, `reindentForTier2b`).
 - **`fuzzy.ts`**: Tier 3 sliding window similarity and dynamic programming Levenshtein distance (`bestWindow`, `fuzzyScores`, `levenshtein`).
 - **`policy.ts`**: Acceptance decision policy for fuzzy candidates (`shouldAcceptFuzzy`).
-- **`index.ts`**: `applyEdits()` pipeline and `describeUnmatched()`.
+- **`index.ts`**: `applyEdits()` and atomic `applyMultiFileEdits()`, plus `describeUnmatched()`.
 
 #### `sniffer/` (Project Profile & Styling Detection)
 - **`types.ts`**: Dependency and configuration constants (`UI_LIBRARIES`, `TAILWIND_V3_CONFIGS`).
@@ -70,84 +80,71 @@ graph TD
 - **`cache.ts`**: Mtime/size file fingerprinting and in-memory profile cache.
 - **`index.ts`**: `sniff()`, `sniffCached()`, and `sniffWithSources()`.
 
-#### `journal/` (Transaction Safety & Rollback)
+#### `journal/` (Atomic Multi-File Transaction Safety & Rollback)
 - **`types.ts`**: `JournalEntry`, `JournalState`, `JournalError`, `KEEP_BACKUPS`, `sha1`.
 - **`atomic-write.ts`**: Staging in `.frex/tmp`, permission preservation, Windows `EPERM/EBUSY` retry loop, and `sleepSync`.
-- **`log-store.ts`**: Append-only JSONL log writer and crash-tolerant parser.
-- **`backups.ts`**: Original byte backup creation and backup retention garbage collector.
-- **`index.ts`**: `Journal` transaction coordinator (`write`, `rollback`, `commitSession`, `revertSession`, `pending`).
+- **`log-store.ts`**: Append-only JSONL log writer and crash-tolerant parser keyed by `(turnId, file)` for multi-file turns.
+- **`backups.ts`**: Per-turn/per-file backup creation and backup retention garbage collector (`cleanOldBackups`).
+- **`index.ts`**: `Journal` transaction coordinator (`write`, `rollbackTurn`, `rollback`, `commitSession`, `revertSession`, `pending`).
 
 #### `turn/` (Turn Execution Lifecycle)
-- **`types.ts`**: `TurnOutcome`, `TurnError`, `TurnDeps`, `TurnHandlers`.
-- **`history-store.ts`**: `TurnHistoryStore` class encapsulating multi-turn conversation memory and operator notes.
-- **`retry.ts`**: Two-attempt execution loop with structured error feedback injection.
-- **`index.ts`**: `runTurn()` coordinator.
+- **`types.ts`**: `TurnOutcome`, `FileTurnOutput`, `TurnError`, `TurnDeps`, `TurnHandlers`.
+- **`history-store.ts`**: `TurnHistoryStore` encapsulating per-session conversation memory, multi-file `listedHashes`, and operator notes.
+- **`retry.ts`**: Two-attempt execution loop injecting structured error feedback while keeping cached prefixes intact.
+- **`index.ts`**: `runTurn()` coordinator loading multi-file context, passing `allowedFiles` & `scope`, and preparing multi-file outputs.
 
 #### `providers/` (Multi-LLM Priority Chain & BYOK Adapters)
-- **`types.ts`**: Common `Provider` interface (`proposePatch`), `PatchRequest`, `ProviderResult`, and `ProviderError`.
+- **`types.ts`**: Common `Provider` interface (`proposePatch`), `PatchRequest` (with `allowedFiles`), `toPatch` allowlist validation, and `ProviderError`.
 - **`anthropic.ts`**: `AnthropicProvider` implementing Claude Messages API (`/v1/messages`) with native tool calling (`propose_patch`) and SSE stream parsing.
-- **`openai-compatible.ts`**: `OpenAICompatibleProvider` unifying OpenAI, Groq, Google Gemini, and Astra / OpenRouter via standard Chat Completions tool use.
-- **`priority-chain.ts`**: `PriorityChainProvider` orchestrating user-defined priority failover (`Claude -> Gemini -> GPT -> Groq -> Astra`). Intercepts 429 rate limits, 401 auth errors, and server outages to switch providers seamlessly while streaming live notifications.
-- **`factory.ts`**: `createProviderChain` and `testProviderConnection` for live credential testing and instantiation.
-- **`fallback.ts`**: Backward-compatible two-party fallback delegation.
+- **`openai-compatible.ts`**: `OpenAICompatibleProvider` unifying Google Gemini, OpenAI GPT, and Groq via Chat Completions streaming tool use.
+- **`priority-chain.ts`**: `PriorityChainProvider` orchestrating priority failover (`Claude -> Gemini -> GPT -> Groq`). Intercepts 429 rate limits, 401/403 auth/quota errors, and 5xx outages to fail over seamlessly with live progress deltas.
+- **`factory.ts`**: `createProviderChain()` enforcing fixed optimal `FIXED_MODELS` per provider.
+- **`fallback.ts`**: Backward-compatible two-party delegation to `PriorityChainProvider`.
 
 #### `server/` (Network Transport & Composition Root)
-- **`types.ts`**: `DaemonOptions`, `Daemon`, `Client`, `PendingPatch`.
-- **`transport.ts`**: Dual IPv4/IPv6 loopback HTTP listener, WebSocketServer, and frame senders.
+- **`types.ts`**: `DaemonOptions`, `Daemon`, `Client`, `PendingPatch` (supporting multi-file `PendingPatchFile[]`).
+- **`transport.ts`**: Dual IPv4/IPv6 loopback HTTP listener, `WebSocketServer`, and frame senders.
 - **`gate.ts`**: Security verification for pairing tokens, origin, and host headers.
-- **`session-handler.ts`**: `session.open` command, path jail validation, and anchor range re-anchoring.
-- **`turn-handler.ts`**: Turn submission, Route A in-memory pending patch cache, and commit/revert execution.
-- **`frame-router.ts`**: Client frame router mapping actions to domain handlers.
+- **`session-handler.ts`**: `session.open` command, path jail validation, multi-file context & blast-radius resolution, and `syncSession` multi-file re-anchoring.
+- **`turn-handler.ts`**: Scoped turn submission, Route A deferred multi-file cache, Route B multi-file journal writes, and atomic `handleAccept` / `handleReject`.
+- **`frame-router.ts`**: Client frame router including runtime BYOK configuration updates (`config.set`, `config.get`).
 - **`index.ts`**: `createDaemon()` composition root.
 
 ---
 
 ### `frex_UI` (Chrome MV3 Extension)
 
-#### `lib/session/` (Client State Machine)
-- **`types.ts`**: `SessionState`, `SessionEvent`, `Decision`, `initialState`.
-- **`predicates.ts`**: `canSubmit`, `hasPendingPreview`, `isRestorable`, `cacheHitRate`.
-- **`frame-reducer.ts`**: Reducer for server-sent frames (`session.ok`, `turn.patch`, `preview.*`, etc.).
-- **`action-reducer.ts`**: Reducer for user actions (`picked`, `submit`, `accept`, `reject`, `discard`, etc.).
-- **`index.ts`**: Unified `reduce()` coordinator.
+#### `lib/` & `lib/session/`
+- **`lib/fiber.ts`**: React Fiber walker (`readCallSiteChain`) recovering composite caller component frames even when components do not forward `...props`.
+- **`lib/probe.ts`**: Computed styles, bounding rect, shallow DOM sketch, and structural CSS path generator (`computeInstanceKey`).
+- **`lib/preview.ts`**: Route A scoped CSS injector (`applyPreview`, `scopedCss`, `watchTarget`) supporting single-instance isolation (`data-frex-preview-target`) vs. global anchor targeting.
+- **`lib/settings-storage.ts`**: `chrome.storage.local` persistence and WebSocket `config.set` sync enforcing locked preset models.
+- **`lib/session/`**: Client state machine (`types.ts`, `predicates.ts`, `frame-reducer.ts`, `action-reducer.ts`, `index.ts`) including `scope`, `scopeInfo`, `contextFiles`, and `set-scope` events.
 
-#### `components/command-bar/`
+#### `components/command-bar/` & `components/settings/`
 - **`styles.ts`**: Style constants for panels, diff rows, pills, and inputs.
-- **`useDraggable.ts`**: Hook providing pointer event drag handling, boundary clamping, and `sessionStorage` persistence.
-- **`DiffView.tsx`**: Line diff rendering (`EditDiff`, `DiffRow`).
+- **`useDraggable.ts`**: Pointer drag hook with viewport boundary clamping and `sessionStorage` position persistence.
+- **`ScopeToggle.tsx`**: Segmented radio selector switching `This instance` vs. `Global` with usage count warnings and linked context file badge.
+- **`DiffView.tsx`**: Line diff rendering (`EditDiff`, `DiffRow`) per edited file.
 - **`Pills.tsx`**: Status badges (`DiskPill`, `TierPill`, `UsagePill`).
 - **`PhaseViews.tsx`**: Phase screens (`OpeningView`, `GeneratingView`, `ErrorView`, `DecisionBanner`).
-- **`ActionFooter.tsx`**: Decision action buttons (`Accept`, `Reject`, `Discard`, `Refine`).
-
-#### `components/hooks/`
-- **`useExtensionBridge.ts`**: Chrome runtime messaging (`browser.runtime.sendMessage`) and custom event listeners.
-- **`usePreviewApplier.ts`**: Route A scoped CSS preview injection and DOM detachment watching.
+- **`ActionFooter.tsx`**: Decision action buttons (`Accept`, `Reject`, `Undo step`, `Discard all`, `Edit prompt`).
+- **`components/settings/SettingsModal.tsx`** & **`entrypoints/options/`**: In-browser BYOK configuration modal and Chrome Options page for managing keys, enable toggles, and priority ranking across `Claude`, `Gemini`, `GPT`, and `Groq`.
 
 ---
 
 ## 3. SOLID Compliance Summary
 
-1. **Single Responsibility Principle (SRP)**:
-   - Each module handles exactly one concern (e.g. `atomic-write.ts` handles OS file writing; `policy.ts` handles routing decisions; `DiffView.tsx` handles diff rendering).
-   - Average file length reduced from 300–550 lines to 40–120 lines.
-2. **Open/Closed Principle (OCP)**:
-   - Command routing in `frame-router.ts` and event dispatching in `session/` use modular handler functions instead of monolithic nested switch blocks.
-3. **Liskov Substitution Principle (LSP)**:
-   - All `Provider` implementations (`GroqProvider`, `RecordedProvider`, `FallbackProvider`) adhere strictly to the `Provider` contract without surprising restrictions.
-4. **Interface Segregation Principle (ISP)**:
-   - Specific interfaces exist for each layer (`TurnDeps`, `RouterContext`, `ActionFooterProps`) rather than passing monolithic god objects.
-5. **Dependency Inversion Principle (DIP)**:
-   - `createDaemon` in `server/index.ts` acts as the composition root, injecting configuration, logging, sessions, and journal instances into subordinate handlers.
-   - Global mutable singleton maps in `turn.ts` were replaced with the instantiable `TurnHistoryStore`.
+1. **Single Responsibility Principle (SRP)**: Each file isolates one cohesive concern (e.g., `fiber.ts` reads React Fiber chains; `import-graph.ts` traces relative imports; `usage-finder.ts` scans component blast radius; `atomic-write.ts` manages OS file replacement).
+2. **Open/Closed Principle (OCP)**: Adding new LLM providers or frame handlers requires adding a `Provider` implementation or router handler without altering `turn/` or `server/` orchestration.
+3. **Liskov Substitution Principle (LSP)**: `AnthropicProvider`, `OpenAICompatibleProvider`, `PriorityChainProvider`, `FallbackProvider`, and `RecordedProvider` all fulfill the identical `Provider` interface.
+4. **Interface Segregation Principle (ISP)**: Clean, minimal contracts (`TurnDeps`, `RouterContext`, `ScopeToggleProps`, `ActionFooterProps`) avoid monolithic parameter objects.
+5. **Dependency Inversion Principle (DIP)**: High-level turn and server logic depend on the `Provider` abstraction and injected `SessionStore` / `Journal`, wired at the composition root (`createDaemon` / `cli.ts`) and reconfigurable at runtime via `config.set`.
 
 ---
 
 ## 4. Intentional Design Trade-offs & TODOs
 
-1. **Pure Algorithmic Functions**:
-   - `patcher/` and `classifier/` are implemented as pure function modules rather than complex object-oriented class hierarchies. For algorithmic pipelines that process immutable strings and ASTs, functional decomposition is cleaner, faster, and more readable than abstract classes.
-2. **`shouldAcceptFuzzy` Stub**:
-   - As designed in the original specification, `shouldAcceptFuzzy` in `patcher/policy.ts` is preserved as a placeholder (`TODO(human)`) until specific heuristic thresholds for fuzzy matches are established.
-3. **Chrome Extension Bundle Optimization**:
-   - `frex_UI` utilizes native React hooks (`useDraggable`, `useExtensionBridge`, `usePreviewApplier`) rather than external state libraries or heavy DI containers to keep the extension bundle minimal (~278 kB total).
-
+1. **Pure Algorithmic Modules**: `patcher/` and `classifier/` remain pure function pipelines for immutable string and AST transformations rather than deep class hierarchies.
+2. **`shouldAcceptFuzzy` Stub**: `shouldAcceptFuzzy` in `packages/frex-daemon/src/patcher/policy.ts` remains intentionally unimplemented (`TODO(human)`) pending real-world similarity threshold tuning.
+3. **Bounded Static Dependency Context**: `context/` restricts BFS traversal to `MAX_IMPORT_DEPTH = 2`, `MAX_CONTEXT_FILES = 6`, and `MAX_CONTEXT_CHARS = 32000` so multi-file context fits comfortably within fast LLM context and prompt-cache budgets without scanning `node_modules`.

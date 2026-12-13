@@ -12,6 +12,8 @@ export type PatchRequest = {
   model: string;
   effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   signal?: AbortSignal;
+  /** Allowed repo-relative paths that edits may target in this session. */
+  allowedFiles?: string[];
 };
 
 export type StreamHandlers = {
@@ -49,17 +51,31 @@ export const EMPTY_USAGE: Usage = {
 };
 
 /**
+ * Extract all `<file path="...">`, `<related_file path="...">`, and `<stylesheet path="...">`
+ * paths from `ComposedBlocks` for boundary validation.
+ */
+export function allowedFilesFromBlocks(blocks: ComposedBlocks): Set<string> {
+  const out = new Set<string>();
+  const re = /<(?:file|related_file|stylesheet) path="([^"]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(blocks.fileBlock)) !== null) {
+    if (m[1]) out.add(m[1]);
+  }
+  return out;
+}
+
+/**
  * Validate a raw tool input into a Patch.
  *
- * `strict: true` makes the API guarantee the arguments match the schema, but
- * this is the boundary between model output and our filesystem, so it is
- * re-checked rather than trusted. Returns an error string on failure so the
- * caller can feed it back as a retry.
+ * When `allowedFiles` is supplied, validates each edit's `file` against the
+ * allowed context files (defaulting empty/omitted `file` to `targetFile`).
+ * When omitted (legacy 3-arg call), stamps `targetFile` onto every edit.
  */
 export function toPatch(
   raw: unknown,
   targetFile: string,
   strip: (s: string) => string,
+  allowedFiles?: ReadonlySet<string>,
 ): { patch: Patch } | { error: string } {
   if (typeof raw !== 'object' || raw === null) return { error: 'tool input was not an object' };
   const r = raw as Record<string, unknown>;
@@ -74,16 +90,28 @@ export function toPatch(
   const edits = [];
   for (const [i, e] of r.edits.entries()) {
     if (typeof e !== 'object' || e === null) return { error: `edits[${i}] is not an object` };
-    const { search, replace } = e as Record<string, unknown>;
+    const { file, search, replace } = e as Record<string, unknown>;
     if (typeof search !== 'string' || search.length === 0) {
       return { error: `edits[${i}].search must be a non-empty string` };
     }
     if (typeof replace !== 'string') return { error: `edits[${i}].replace must be a string` };
+
+    let resolvedFile = targetFile;
+    if (allowedFiles) {
+      const requested = typeof file === 'string' && file.trim().length > 0 ? file.trim() : targetFile;
+      if (!allowedFiles.has(requested)) {
+        return {
+          error: `edits[${i}].file "${requested}" is not in the provided files (${[...allowedFiles].join(', ')})`,
+        };
+      }
+      resolvedFile = requested;
+    }
+
     edits.push({
       // The model sees a line-numbered listing, which invites it to copy the
       // "NNN| " prefix into the search string. Strip it before the patcher
       // ever sees it, or every edit fails to match.
-      file: targetFile,
+      file: resolvedFile,
       search: strip(search),
       replace: strip(replace),
     });
@@ -92,9 +120,14 @@ export function toPatch(
   const shadowCssRaw = r.shadow_css;
   const shadowCss = typeof shadowCssRaw === 'string' && shadowCssRaw.trim() ? shadowCssRaw.trim() : null;
 
+  // Multiple files or edits to a file other than targetFile cannot be
+  // approximated by CSS targeting targetFile alone.
+  const multiOrOtherFile =
+    new Set(edits.map((e) => e.file)).size > 1 || edits.some((e) => targetFile && e.file !== targetFile);
+
   // A cosmetic patch with no CSS equivalent cannot be previewed via Route A.
   // Downgrading here is safer than letting the classifier see a lie.
-  const kind = r.kind === 'cosmetic' && !shadowCss ? 'structural' : r.kind;
+  const kind = (r.kind === 'cosmetic' && !shadowCss) || multiOrOtherFile ? 'structural' : r.kind;
 
   return {
     patch: {

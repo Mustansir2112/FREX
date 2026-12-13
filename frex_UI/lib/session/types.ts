@@ -4,9 +4,11 @@
  * docs/01-HLD.md §7.
  */
 import type {
+  EditScope,
   ErrorCode,
   MatchTier,
   Patch,
+  ScopeAvailability,
   Selection,
   ServerFrame,
   SourceRange,
@@ -33,6 +35,12 @@ export type WithSession = {
    * means the developer's file currently differs from what they wrote.
    */
   stack: number;
+  /** Target edit scope (instance-only vs global component vs auto). */
+  scope?: EditScope;
+  /** Server-reported blast radius & call-site scoping capability. */
+  scopeInfo?: ScopeAvailability;
+  /** All related files loaded in daemon context. */
+  contextFiles?: string[];
 };
 
 export type SessionState =
@@ -49,6 +57,7 @@ export type SessionState =
       usage: Usage | null;
       applied: boolean;
       css: string | null;
+      instanceScoped?: boolean;
       tiers: MatchTier[] | null;
       decision: Decision;
       decisionRequestId: string | null;
@@ -60,12 +69,16 @@ export type SessionState =
       sessionId: string | null;
       range: SourceRange | null;
       stack: number;
+      scope?: EditScope;
+      scopeInfo?: ScopeAvailability;
+      contextFiles?: string[];
       code: ErrorCode | 'TRANSPORT';
       message: string;
     };
 
 export type SessionEvent =
   | { type: 'picked'; selection: Selection; requestId: string }
+  | { type: 'set-scope'; scope: EditScope }
   | { type: 'submit'; prompt: string; requestId: string }
   | { type: 'frame'; frame: ServerFrame }
   | { type: 'accept'; requestId: string }

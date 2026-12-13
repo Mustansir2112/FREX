@@ -29,12 +29,21 @@ export function cleanOldBackups(
   entries: JournalEntry[],
   keep = KEEP_BACKUPS,
 ): number {
-  const finished = entries
-    .filter((e) => e.state === 'committed' || e.state === 'reverted' || e.state === 'abandoned')
-    .sort((a, b) => b.ts - a.ts);
+  const activeTurnIds = new Set(
+    entries.filter((e) => e.state === 'written' || e.state === 'staged').map((e) => e.turnId),
+  );
+  const finishedTurnIds: string[] = [];
+  const seen = new Set<string>();
+  for (const e of [...entries].sort((a, b) => b.ts - a.ts)) {
+    if (activeTurnIds.has(e.turnId) || seen.has(e.turnId)) continue;
+    if (e.state === 'committed' || e.state === 'reverted' || e.state === 'abandoned') {
+      seen.add(e.turnId);
+      finishedTurnIds.push(e.turnId);
+    }
+  }
   let removed = 0;
-  for (const e of finished.slice(keep)) {
-    const dir = path.join(frexDir, 'backups', e.turnId);
+  for (const turnId of finishedTurnIds.slice(keep)) {
+    const dir = path.join(frexDir, 'backups', turnId);
     if (fs.existsSync(dir)) {
       fs.rmSync(dir, { recursive: true, force: true });
       removed++;

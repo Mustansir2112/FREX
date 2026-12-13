@@ -20,7 +20,7 @@ export type LockData = {
 };
 
 export function frexHome(): string {
-  return path.join(os.homedir(), '.frex');
+  return process.env.FREX_HOME?.trim() || path.join(os.homedir(), '.frex');
 }
 
 export function lockPath(port: number): string {

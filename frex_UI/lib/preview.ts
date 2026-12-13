@@ -6,12 +6,15 @@
  * so a re-rendered element still carries it and the rule still matches. The
  * original design swapped className, which the next render silently undid.
  *
- * This is explicitly an approximation. Accepting it writes the model's real
- * edit; see docs/01-HLD.md §7.
+ * When editing in instance-scoped mode (e.g. changing one button's color on a
+ * single page while <Button> is a global component), a temporary
+ * `data-frex-preview-target` attribute is applied ONLY to the target instance so
+ * sibling instances on the same page are not visually altered during preview.
  */
 import { ATTR_ID } from 'frex-shared';
 
 const STYLE_ID = 'frex-preview-style';
+const PREVIEW_TARGET_ATTR = 'data-frex-preview-target';
 
 /**
  * Anchor ids are 8 hex characters (sha1 of file:tag:ordinal, truncated). This
@@ -20,31 +23,69 @@ const STYLE_ID = 'frex-preview-style';
  */
 const ANCHOR_ID_RE = /^[0-9a-f]{8}$/;
 
-/**
- * Wrap raw declarations in a rule targeting one anchored element.
- *
- * Every declaration is forced with !important because the rule competes with
- * the utility class it is meant to override, and a preview that loses the
- * cascade looks exactly like a model that produced a no-op.
- *
- * ponytail: splits declarations on ';', so a ';' inside url() or a quoted
- * value would split wrongly. Parse properly if real cases show up.
- */
-export function scopedCss(anchorId: string, declarations: string): string {
-  const decls = declarations
+const UNSAFE_CSS_RE = /[{}@]|\/\*|url\s*\(/i;
+
+function normalizeDeclarations(declarations: string): string {
+  if (UNSAFE_CSS_RE.test(declarations)) return '';
+  return declarations
     .split(';')
     .map((d) => d.trim())
     .filter(Boolean)
     .map((d) => (/!\s*important$/i.test(d) ? d : `${d} !important`))
     .join('; ');
+}
+
+/**
+ * Wrap raw declarations in a rule targeting one anchored element (global mode)
+ * or one marked instance (instance mode).
+ */
+export function scopedCss(anchorId: string, declarations: string, instanceScoped = false): string {
+  const decls = normalizeDeclarations(declarations);
   if (!decls || !ANCHOR_ID_RE.test(anchorId)) return '';
+  if (instanceScoped) {
+    return `[${PREVIEW_TARGET_ATTR}="${anchorId}"] { ${decls}; }`;
+  }
   return `[${ATTR_ID}="${anchorId}"] { ${decls}; }`;
 }
 
-/** Inject the rule. Returns a cleanup that removes it. */
-export function applyPreview(anchorId: string, declarations: string, doc: Document = document): () => void {
-  const css = scopedCss(anchorId, declarations);
-  if (!css) return () => {};
+export type PreviewOptions = {
+  instanceScoped?: boolean;
+  instanceKey?: string | null;
+  doc?: Document;
+};
+
+/** Inject the rule. Returns a cleanup that removes it (and any instance marker). */
+export function applyPreview(
+  anchorId: string,
+  declarations: string,
+  docOrOpts: Document | PreviewOptions = document,
+): () => void {
+  const isDoc = typeof (docOrOpts as Document).createElement === 'function';
+  const opts = isDoc ? null : (docOrOpts as PreviewOptions);
+  const doc = isDoc ? (docOrOpts as Document) : (opts?.doc ?? document);
+  const instanceScoped = Boolean(opts?.instanceScoped && opts?.instanceKey);
+  const instanceKey = opts?.instanceKey ?? null;
+
+  let markedEl: Element | null = null;
+  let effectiveInstanceScoped = false;
+
+  if (instanceScoped && instanceKey) {
+    try {
+      markedEl = doc.querySelector(instanceKey);
+      if (markedEl) {
+        markedEl.setAttribute(PREVIEW_TARGET_ATTR, anchorId);
+        effectiveInstanceScoped = true;
+      }
+    } catch {
+      markedEl = null;
+    }
+  }
+
+  const css = scopedCss(anchorId, declarations, effectiveInstanceScoped);
+  if (!css) {
+    if (markedEl) markedEl.removeAttribute(PREVIEW_TARGET_ATTR);
+    return () => {};
+  }
 
   const el = doc.getElementById(STYLE_ID) ?? doc.createElement('style');
   el.id = STYLE_ID;
@@ -53,27 +94,33 @@ export function applyPreview(anchorId: string, declarations: string, doc: Docume
   // belt and braces alongside !important, since Vite injects styles at runtime too.
   doc.head.append(el);
 
-  return () => el.remove();
+  return () => {
+    el.remove();
+    if (markedEl) markedEl.removeAttribute(PREVIEW_TARGET_ATTR);
+  };
 }
 
 /**
  * Call `onLost` when the previewed element leaves the DOM.
- *
- * That is the case the CSS cannot survive: the rule still exists but matches
- * nothing, so the developer sees an unchanged page with a "preview" pill. The
- * daemon's answer is to escalate to a real write.
- *
- * ponytail: one querySelector per mutation batch. Fine for a dev-server page;
- * add a debounce if a busy app makes it show up in a profile.
  */
 export function watchTarget(
   anchorId: string,
   onLost: () => void,
   doc: Document = document,
+  instanceKey?: string | null,
 ): () => void {
   if (!ANCHOR_ID_RE.test(anchorId)) return () => {};
   const selector = `[${ATTR_ID}="${anchorId}"]`;
-  const present = () => !!doc.querySelector(selector);
+  const present = () => {
+    if (instanceKey) {
+      try {
+        if (doc.querySelector(instanceKey)) return true;
+      } catch {
+        // fall through to anchor selector
+      }
+    }
+    return !!doc.querySelector(selector);
+  };
   if (!present()) {
     onLost();
     return () => {};

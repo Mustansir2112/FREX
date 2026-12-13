@@ -21,6 +21,7 @@ export async function callWithRetry(
   check: (patch: Patch) => string | null,
   handlers: TurnHandlers,
   signal?: AbortSignal,
+  allowedFiles?: string[],
 ): Promise<ProviderResult> {
   const attempt = async (feedback?: string): Promise<ProviderResult> => {
     const b = feedback
@@ -30,7 +31,7 @@ export async function callWithRetry(
         }
       : blocks;
     const res = await deps.provider.proposePatch(
-      { blocks: b, history, model: deps.model, effort: deps.effort, signal },
+      { blocks: b, history, model: deps.model, effort: deps.effort, signal, allowedFiles },
       handlers,
     );
     const problem = check(res.patch);

@@ -4,10 +4,11 @@
 import fs from 'node:fs';
 import type { WebSocket } from 'ws';
 import { isAnchor, PROTOCOL_VERSION, type ClientFrame } from 'frex-shared';
+import { buildComponentContext } from '../context/index.js';
 import { jail, JailViolation } from '../fsjail.js';
-import { resolve as resolveAnchor, resolve as resolveRange, reanchor } from '../resolver.js';
-import { sniffCached } from '../sniffer/index.js';
+import { resolve as resolveAnchor, reanchor } from '../resolver.js';
 import { hashSource, type SessionStore } from '../sessions.js';
+import { sniffCached } from '../sniffer/index.js';
 import { send, sendError } from './transport.js';
 
 export function handleSessionOpen(
@@ -59,12 +60,23 @@ export function handleSessionOpen(
   }
 
   const profile = sniffCached(root, { targetFile: anchor.file });
+  const ctx = buildComponentContext(root, selection, resolved.range);
+  const fileHashes: Record<string, string> = {
+    [anchor.file]: hashSource(source),
+  };
+  for (const rel of ctx.relatedFiles) {
+    fileHashes[rel.path] = hashSource(rel.content);
+  }
+
   const session = sessions.open({
     anchor,
     selection,
     range: resolved.range,
     profile,
     sourceHash: hashSource(source),
+    fileHashes,
+    contextFiles: ctx.allFiles,
+    scopeInfo: ctx.scopeInfo,
   });
 
   send(ws, {
@@ -74,20 +86,47 @@ export function handleSessionOpen(
     sessionId: session.id,
     range: resolved.range,
     profile,
+    scopeInfo: ctx.scopeInfo,
+    contextFiles: ctx.allFiles,
   });
 }
 
 /**
- * Updates session tracking with the new file contents and re-anchors source range.
+ * Updates session tracking with new file contents and re-anchors source range.
  */
-export function syncSession(sessionId: string, text: string, sessions: SessionStore): void {
+export function syncSession(
+  sessionId: string,
+  textOrFiles: string | Array<{ rel: string; content: string }>,
+  sessions: SessionStore,
+): void {
   const s = sessions.get(sessionId);
   if (!s) return;
-  const anchor = reanchor(text, s.anchor.file, s.anchor) ?? s.anchor;
-  const resolved = resolveRange(text, s.anchor.file, anchor);
-  sessions.update(sessionId, {
-    sourceHash: hashSource(text),
-    anchor,
-    ...(resolved ? { range: resolved.range } : {}),
-  });
+
+  const updates =
+    typeof textOrFiles === 'string'
+      ? [{ rel: s.anchor.file, content: textOrFiles }]
+      : textOrFiles;
+
+  const nextHashes: Record<string, string> = { ...(s.fileHashes ?? { [s.anchor.file]: s.sourceHash }) };
+  let primaryText: string | undefined;
+
+  for (const u of updates) {
+    nextHashes[u.rel] = hashSource(u.content);
+    if (u.rel === s.anchor.file) {
+      primaryText = u.content;
+    }
+  }
+
+  if (primaryText !== undefined) {
+    const anchor = reanchor(primaryText, s.anchor.file, s.anchor) ?? s.anchor;
+    const resolved = resolveAnchor(primaryText, s.anchor.file, anchor);
+    sessions.update(sessionId, {
+      sourceHash: nextHashes[s.anchor.file]!,
+      fileHashes: nextHashes,
+      anchor,
+      ...(resolved ? { range: resolved.range } : {}),
+    });
+  } else {
+    sessions.update(sessionId, { fileHashes: nextHashes });
+  }
 }

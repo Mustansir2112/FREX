@@ -18,16 +18,27 @@ export type TurnHandlers = {
   onDelta?: (text: string) => void;
 };
 
+export type FileTurnOutput = {
+  file: string;
+  before: string;
+  after: string;
+  baseHash: string;
+};
+
 export type TurnOutcome = {
   turnId: string;
   patch: Patch;
   route: Route;
   usage: Usage;
-  /** The full file with every edit applied. Not yet written anywhere. */
+  /** Primary (or first modified) file output for backward compatibility. */
   output: string;
+  /** Every modified file's before/after content and expected base SHA-1 hash. */
+  fileOutputs: FileTurnOutput[];
+  /** Whether Route A CSS preview should target only the clicked instance. */
+  instanceScoped: boolean;
   /** Match tier per edit, in order. */
   tiers: MatchTier[];
-  /** Hash of the source the patch was applied to — the journal's write guard. */
+  /** Hash of the primary file the patch was applied to — legacy write guard. */
   baseHash: string;
 };
 
@@ -50,6 +61,8 @@ export class TurnError extends Error {
 
 export type SessionMemory = {
   history: History;
-  /** Hash of the file as listed in the cached history's first message. */
+  /** Hash of the primary file as listed in the cached history's first message. */
   listedHash: string;
+  /** Hashes per context file as listed in history. */
+  listedHashes?: Record<string, string>;
 };

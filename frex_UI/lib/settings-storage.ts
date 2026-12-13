@@ -40,7 +40,7 @@ export async function loadSettings(): Promise<FrexRuntimeConfig> {
   };
 }
 
-export async function saveSettings(config: FrexRuntimeConfig): Promise<void> {
+export async function saveSettings(config: FrexRuntimeConfig): Promise<boolean> {
   // Enforce locked models on save as well
   const sanitized: FrexRuntimeConfig = {
     ...config,
@@ -56,19 +56,21 @@ export async function saveSettings(config: FrexRuntimeConfig): Promise<void> {
   };
 
   await browser.storage.local.set({ [STORAGE_KEY]: sanitized });
-  await syncSettingsToDaemon(sanitized);
+  return syncSettingsToDaemon(sanitized);
 }
 
-export async function syncSettingsToDaemon(config: FrexRuntimeConfig): Promise<void> {
+export async function syncSettingsToDaemon(config: FrexRuntimeConfig): Promise<boolean> {
   try {
-    await browser.runtime.sendMessage({
+    const res = (await browser.runtime.sendMessage({
       t: 'frex:send',
       frame: {
         t: 'config.set',
         config,
       },
-    });
+    })) as { ok?: boolean } | undefined;
+    return res?.ok === true;
   } catch (err) {
     console.warn('[frex] failed to sync settings to daemon over WebSocket', err);
+    return false;
   }
 }

@@ -13,23 +13,34 @@ export function usePreviewApplier(
   const css = session.phase === 'proposed' ? session.css : null;
   const cssTurnId = session.phase === 'proposed' ? session.turnId : null;
   const anchorId = 'selection' in session && session.selection ? session.selection.anchor.id : null;
+  const instanceKey =
+    'selection' in session && session.selection ? (session.selection.instanceKey ?? null) : null;
+  const instanceScoped = session.phase === 'proposed' ? Boolean(session.instanceScoped) : false;
   const cssSessionId = session.phase === 'proposed' ? session.sessionId : null;
 
   useEffect(() => {
     if (!css || !anchorId || !cssTurnId || !cssSessionId) return;
-    const undoStyle = applyPreview(anchorId, css);
-    const unwatch = watchTarget(anchorId, () => {
-      void sendFrame({
-        id: newRequestId(),
-        t: 'preview.lost',
-        sessionId: cssSessionId,
-        turnId: cssTurnId,
-      });
+    const undoStyle = applyPreview(anchorId, css, {
+      instanceScoped,
+      instanceKey,
     });
+    const unwatch = watchTarget(
+      anchorId,
+      () => {
+        void sendFrame({
+          id: newRequestId(),
+          t: 'preview.lost',
+          sessionId: cssSessionId,
+          turnId: cssTurnId,
+        });
+      },
+      document,
+      instanceScoped ? instanceKey : null,
+    );
     return () => {
       undoStyle();
       unwatch();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [css, anchorId, cssTurnId, cssSessionId]);
+  }, [css, anchorId, instanceKey, instanceScoped, cssTurnId, cssSessionId]);
 }

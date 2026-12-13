@@ -1,6 +1,22 @@
-import { test, describe } from 'node:test';
+import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { loadConfig, redact, DEFAULT_MODEL, DEFAULT_GEMINI_MODEL } from '../dist/index.js';
+
+let prevFrexHome;
+let tmpHome;
+before(() => {
+  prevFrexHome = process.env.FREX_HOME;
+  tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'frex-cfg-home-'));
+  process.env.FREX_HOME = tmpHome;
+});
+after(() => {
+  if (prevFrexHome === undefined) delete process.env.FREX_HOME;
+  else process.env.FREX_HOME = prevFrexHome;
+  fs.rmSync(tmpHome, { recursive: true, force: true });
+});
 
 describe('loadConfig', () => {
   test('defaults to qwen/qwen3.8-27b', () => {

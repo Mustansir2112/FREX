@@ -150,3 +150,65 @@ test('createProviderChain orders by priority and skips disabled/empty keys', () 
   assert.equal(chain.entries[1].provider.name, 'groq');
 });
 
+test('PriorityChainProvider stops immediately on non-retryable errors and resets history on fallback', async () => {
+  let calledSecond = false;
+  const abortChain = new PriorityChainProvider([
+    {
+      provider: {
+        name: 'claude',
+        async proposePatch() {
+          throw new ProviderError('aborted', false);
+        },
+      },
+      model: 'claude-3-7-sonnet-20250219',
+    },
+    {
+      provider: {
+        name: 'gemini',
+        async proposePatch() {
+          calledSecond = true;
+          return { patch: { kind: 'cosmetic', edits: [] }, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, history: [] };
+        },
+      },
+      model: 'gemini-2.5-flash',
+    },
+  ]);
+
+  await assert.rejects(
+    () => abortChain.proposePatch({ blocks: { profileBlock: '', fileBlock: '', turnBlock: '' }, history: [], model: '', effort: 'high' }),
+    /aborted/,
+  );
+  assert.equal(calledSecond, false);
+
+  let receivedHistory = null;
+  const fallbackChain = new PriorityChainProvider([
+    {
+      provider: {
+        name: 'claude',
+        async proposePatch() {
+          throw new ProviderError('HTTP 429', true);
+        },
+      },
+      model: 'claude-3-7-sonnet-20250219',
+    },
+    {
+      provider: {
+        name: 'gemini',
+        async proposePatch(req) {
+          receivedHistory = req.history;
+          return { patch: { kind: 'cosmetic', edits: [] }, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }, history: [] };
+        },
+      },
+      model: 'gemini-2.5-flash',
+    },
+  ]);
+
+  await fallbackChain.proposePatch({
+    blocks: { profileBlock: '', fileBlock: '', turnBlock: '' },
+    history: [{ role: 'assistant', content: [{ type: 'tool_use' }] }],
+    model: '',
+    effort: 'high',
+  });
+  assert.deepEqual(receivedHistory, []);
+});
+

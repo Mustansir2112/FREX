@@ -54,8 +54,15 @@ export function FrexRoot({ picker }: Props) {
     (prompt: string) => {
       if (!('sessionId' in session) || !session.sessionId) return;
       const requestId = newRequestId();
+      const scope = 'scope' in session ? session.scope : undefined;
       dispatch({ type: 'submit', prompt, requestId });
-      void sendFrame({ id: requestId, t: 'turn.submit', sessionId: session.sessionId, prompt }).then((ok) => {
+      void sendFrame({
+        id: requestId,
+        t: 'turn.submit',
+        sessionId: session.sessionId,
+        prompt,
+        ...(scope ? { scope } : {}),
+      }).then((ok) => {
         if (!ok) dispatch({ type: 'transport-lost' });
       });
     },
@@ -82,6 +89,9 @@ export function FrexRoot({ picker }: Props) {
     if (session.phase === 'generating') {
       void sendFrame({ id: newRequestId(), t: 'turn.abort', sessionId: session.sessionId, turnId: '' });
     }
+    if (session.phase === 'error' && session.stack > 0 && session.sessionId) {
+      void sendFrame({ id: newRequestId(), t: 'turn.reject', sessionId: session.sessionId, turnId: '*' });
+    }
     if (session.phase === 'proposed' && session.decisionError) {
       dispatch({ type: 'dismiss' });
       return;
@@ -94,7 +104,7 @@ export function FrexRoot({ picker }: Props) {
     dispatch({ type: 'dismiss' });
   }, [session, decide]);
 
-  const rect = pick.target?.getBoundingClientRect() ?? null;
+  const rect = pick.target && pick.target.isConnected ? pick.target.getBoundingClientRect() : null;
 
   return (
     <>
@@ -124,6 +134,7 @@ export function FrexRoot({ picker }: Props) {
         <CommandBar
           state={session}
           onSubmit={onSubmit}
+          onScopeChange={(scope) => dispatch({ type: 'set-scope', scope })}
           onRefine={() => dispatch({ type: 'refine' })}
           onDismiss={onDismiss}
           onAccept={() => decide('accept')}

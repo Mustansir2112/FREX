@@ -8,7 +8,8 @@ export { RecordedProvider, type Recording } from './providers/recorded.js';
 export { AnthropicProvider, buildAnthropicMessages } from './providers/anthropic.js';
 export { OpenAICompatibleProvider, buildOpenAIMessages } from './providers/openai-compatible.js';
 export { PriorityChainProvider, type ChainEntry } from './providers/priority-chain.js';
-export { createProviderChain, testProviderConnection } from './providers/factory.js';
+export { createProviderChain } from './providers/factory.js';
+export { buildComponentContext, findComponentUsages, resolveComponentDefinition, type ComponentContext } from './context/index.js';
 export { ProviderError, toPatch, EMPTY_USAGE, type Provider, type PatchRequest } from './providers/types.js';
 export { createDaemon, newId, type Daemon, type DaemonOptions } from './server.js';
 export { mintToken, checkToken, checkOrigin, checkHost, gate, type GateResult } from './security.js';
@@ -24,7 +25,7 @@ export {
   type SniffOptions,
 } from './sniffer.js';
 export { SessionStore, hashSource, SESSION_TTL_MS, type Session } from './sessions.js';
-export { classify, diffFacts, COSMETIC_ATTRS, type DiffFacts, type Route } from './classifier.js';
+export { classify, classifyMultiFile, diffFacts, COSMETIC_ATTRS, type DiffFacts, type Route } from './classifier.js';
 export {
   writeLock,
   readLock,
@@ -36,6 +37,7 @@ export {
 } from './lockfile.js';
 export {
   applyEdits,
+  applyMultiFileEdits,
   shouldAcceptFuzzy,
   fuzzyScores,
   normalizeWithMap,

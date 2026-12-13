@@ -2,7 +2,7 @@
  * In-browser settings modal for managing API keys and the provider priority chain.
  * Persists directly to chrome.storage.local and synchronizes with the daemon.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_PROVIDERS,
   type FrexRuntimeConfig,
@@ -23,6 +23,13 @@ export function SettingsModal({ isOpen, onClose }: Props) {
   });
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimer.current) clearTimeout(closeTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -62,9 +69,14 @@ export function SettingsModal({ isOpen, onClose }: Props) {
   };
 
   const onSave = async () => {
-    await saveSettings(config);
-    setSaveStatus('Settings saved & applied!');
-    setTimeout(() => {
+    const synced = await saveSettings(config);
+    setSaveStatus(
+      synced
+        ? 'Settings saved & applied to daemon!'
+        : 'Saved locally (pair with daemon to apply live)',
+    );
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => {
       setSaveStatus(null);
       onClose();
     }, 1000);

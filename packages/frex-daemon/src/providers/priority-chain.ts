@@ -1,9 +1,9 @@
 /**
  * Priority-based fallback chaining provider.
  * Sequentially executes configured providers in user-specified priority order
- * (e.g. claude -> gemini -> openai -> groq -> astra).
- * Automatically fails over on rate limits (429), auth/quota errors (401/403),
- * server outages (5xx), or network issues.
+ * (claude -> gemini -> openai -> groq).
+ * Automatically fails over on retryable failures (429 rate limits, 401/403
+ * auth/quota errors, 5xx outages, network timeouts).
  */
 import {
   ProviderError,
@@ -40,9 +40,13 @@ export class PriorityChainProvider implements Provider {
     for (let i = 0; i < this.entries.length; i++) {
       const current = this.entries[i]!;
       const model = current.model || req.model;
+      // When failing over to a secondary provider (i > 0), omit prior
+      // provider-specific tool/message history so the secondary provider receives
+      // a fresh self-contained prompt rather than incompatible tool schemas.
       const patchReq: PatchRequest = {
         ...req,
         model,
+        history: i > 0 ? [] : req.history,
       };
 
       try {
@@ -52,16 +56,18 @@ export class PriorityChainProvider implements Provider {
         const retryable = err instanceof ProviderError ? err.retryable : true;
         errors.push(`[${current.provider.name} (${model})]: ${msg}`);
 
+        if (!retryable) {
+          if (err instanceof ProviderError) throw err;
+          throw new ProviderError(msg, false);
+        }
+
         const next = this.entries[i + 1];
-        if (next && retryable) {
+        if (next) {
           console.warn(`[frex] ${current.provider.name} failed (${msg}). Falling back to ${next.provider.name}...`);
           handlers.onDelta?.(`\n[frex] ${current.provider.name} failed. Falling back to ${next.provider.name}...\n`);
           continue;
         }
-
-        if (!next) {
-          break;
-        }
+        break;
       }
     }
 
@@ -71,4 +77,3 @@ export class PriorityChainProvider implements Provider {
     );
   }
 }
-

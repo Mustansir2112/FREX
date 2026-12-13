@@ -7,6 +7,7 @@
  * - Route B: Writes the file to disk and lets HMR reload. Slower, but guaranteed
  *   to be truthful to the source code.
  */
+import { diffFacts } from './ast-diff.js';
 import { COSMETIC_ATTRS, type DiffFacts, type Route } from './types.js';
 
 /**
@@ -52,4 +53,19 @@ export function classify(facts: DiffFacts): Route {
 
   // Safe to approximate via scoped shadow CSS
   return 'A';
+}
+
+/**
+ * Classifies a multi-file patch. Multi-file edits or edits targeting a file
+ * other than the anchored DOM file always take Route B (disk + HMR), since
+ * scoped shadow CSS can only approximate cosmetic edits on the anchored node.
+ */
+export function classifyMultiFile(
+  diffs: Array<{ file: string; before: string; after: string }>,
+  anchorFile: string,
+  modelSaid: 'cosmetic' | 'structural',
+): Route {
+  if (modelSaid === 'structural') return 'B';
+  if (diffs.length !== 1 || diffs[0]!.file !== anchorFile) return 'B';
+  return classify(diffFacts(diffs[0]!.before, diffs[0]!.after, modelSaid));
 }

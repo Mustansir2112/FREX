@@ -3,6 +3,7 @@
  * text of the prompt box. See lib/session for the state machine.
  */
 import { useEffect, useRef, useState } from 'react';
+import type { EditScope } from 'frex-shared';
 import { canSubmit, hasPendingPreview, type SessionState } from '@/lib/session';
 import { useDraggable } from './command-bar/useDraggable';
 import { EditDiff } from './command-bar/DiffView';
@@ -14,12 +15,14 @@ import {
   DecisionBanner,
 } from './command-bar/PhaseViews';
 import { ActionFooter } from './command-bar/ActionFooter';
+import { ScopeToggle } from './command-bar/ScopeToggle';
 import { SettingsModal } from './settings/SettingsModal';
 import { S } from './command-bar/styles';
 
 type Props = {
   state: SessionState;
   onSubmit: (prompt: string) => void;
+  onScopeChange: (scope: EditScope) => void;
   onRefine: () => void;
   onDismiss: () => void;
   onAccept: () => void;
@@ -30,6 +33,7 @@ type Props = {
 export function CommandBar({
   state,
   onSubmit,
+  onScopeChange,
   onRefine,
   onDismiss,
   onAccept,
@@ -183,7 +187,15 @@ export function CommandBar({
       )}
 
       {(state.phase === 'ready' || state.phase === 'proposed' || state.phase === 'error') && (
-        <div style={S.inputRow}>
+        <>
+          <ScopeToggle
+            scope={state.scope ?? 'auto'}
+            scopeInfo={state.scopeInfo}
+            contextFiles={state.contextFiles}
+            disabled={!submittable}
+            onChange={onScopeChange}
+          />
+          <div style={S.inputRow}>
           <textarea
             ref={inputRef}
             style={S.input}
@@ -206,7 +218,8 @@ export function CommandBar({
           <button style={S.primary} disabled={!submittable || !prompt.trim()} onClick={submit}>
             {state.phase === 'proposed' ? 'Refine' : 'Send'}
           </button>
-        </div>
+          </div>
+        </>
       )}
 
       {state.phase === 'proposed' && (

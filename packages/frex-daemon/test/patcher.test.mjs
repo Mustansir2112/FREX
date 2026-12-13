@@ -257,34 +257,30 @@ describe('tier 3 — similarity scoring (independent of the acceptance policy)',
 });
 
 // ---------------------------------------------------------------------------
-// Acceptance policy — these are the acceptance criteria for the TODO(human)
-// in shouldAcceptFuzzy(). Marked `todo` so a pending implementation does not
-// fail the suite; remove the flag once it is implemented.
-
-const POLICY = { todo: 'pending shouldAcceptFuzzy — TODO(human) in src/patcher.ts' };
+// Acceptance policy — verified criteria for shouldAcceptFuzzy().
 
 describe('tier 3 — acceptance policy (shouldAcceptFuzzy)', () => {
-  test('accepts a near-perfect unique match', POLICY, () => {
+  test('accepts a near-perfect unique match', () => {
     assert.equal(shouldAcceptFuzzy(0.97, 0.2), true);
   });
 
-  test('accepts a near-perfect match with no runner-up', POLICY, () => {
+  test('accepts a near-perfect match with no runner-up', () => {
     assert.equal(shouldAcceptFuzzy(0.95, null), true);
   });
 
-  test('rejects a weak match', POLICY, () => {
+  test('rejects a weak match', () => {
     assert.equal(shouldAcceptFuzzy(0.6, null), false);
   });
 
-  test('rejects near-duplicate regions — the file is ambiguous', POLICY, () => {
+  test('rejects near-duplicate regions — the file is ambiguous', () => {
     assert.equal(shouldAcceptFuzzy(0.93, 0.925), false);
   });
 
-  test('rejects two perfect regions', POLICY, () => {
+  test('rejects two perfect regions', () => {
     assert.equal(shouldAcceptFuzzy(1, 1), false);
   });
 
-  test('end to end: a multi-line typo is fuzzy-applied at tier 3', POLICY, () => {
+  test('end to end: a multi-line typo is fuzzy-applied at tier 3', () => {
     const r = applyEdits(MODAL, [
       edit(
         '<footer className="flex">\n  <button>Cancle</button>\n  <button>Delete</button>',
@@ -296,7 +292,7 @@ describe('tier 3 — acceptance policy (shouldAcceptFuzzy)', () => {
     assert.equal(r.output.split('\n')[3], '      <footer className="flex gap-2">');
   });
 
-  test('end to end: repeated near-identical blocks are refused', POLICY, () => {
+  test('end to end: repeated near-identical blocks are refused', () => {
     const repeated = ['<li>', '  alpha', '</li>', '<li>', '  alphb', '</li>', ''].join('\n');
     const r = applyEdits(repeated, [edit('<li>\n  alphc\n</li>', '<li>\n  X\n</li>')]);
     assert.equal(r.ok, false);

@@ -1,12 +1,12 @@
 /**
  * Session state. docs/01-HLD.md §4.
  *
- * A session is one Anchor plus the context resolved for it. It outlives the
- * socket on purpose: MV3 can evict the background worker mid-turn, and the
- * reconnect path (`session.resume`) needs something to come back to.
+ * A session is one Anchor plus the multi-file context resolved for it. It
+ * outlives the socket on purpose: MV3 can evict the background worker mid-turn,
+ * and the reconnect path (`session.resume`) needs something to come back to.
  */
 import crypto from 'node:crypto';
-import type { Anchor, ProjectProfile, Selection, SourceRange } from 'frex-shared';
+import type { Anchor, ProjectProfile, ScopeAvailability, Selection, SourceRange } from 'frex-shared';
 
 export const SESSION_TTL_MS = 10 * 60 * 1000;
 
@@ -16,8 +16,14 @@ export type Session = {
   selection: Selection;
   range: SourceRange;
   profile: ProjectProfile;
-  /** sha1 of the file as read when the session opened — the external-edit guard. */
+  /** sha1 of the primary file as read when the session opened — legacy/quick guard. */
   sourceHash: string;
+  /** sha1 per tracked context file (primary, call-site, definition, styles, deps). */
+  fileHashes?: Record<string, string>;
+  /** Repo-relative paths loaded in this session's context. */
+  contextFiles?: string[];
+  /** Shared component blast-radius & instance-vs-global availability. */
+  scopeInfo?: ScopeAvailability;
   createdAt: number;
   lastSeen: number;
 };
@@ -59,7 +65,10 @@ export class SessionStore {
   }
 
   /** Replace the resolved context after a patch moved things. */
-  update(id: string, patch: Partial<Pick<Session, 'anchor' | 'range' | 'sourceHash'>>): Session | null {
+  update(
+    id: string,
+    patch: Partial<Pick<Session, 'anchor' | 'range' | 'sourceHash' | 'fileHashes' | 'contextFiles' | 'scopeInfo'>>,
+  ): Session | null {
     const s = this.get(id);
     if (!s) return null;
     Object.assign(s, patch);

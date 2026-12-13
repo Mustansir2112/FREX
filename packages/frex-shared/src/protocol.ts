@@ -6,7 +6,14 @@
  * otherwise have.
  */
 import type { Anchor } from './anchor.js';
-import type { Patch, ProjectProfile, Selection, SourceRange } from './domain.js';
+import type {
+  EditScope,
+  Patch,
+  ProjectProfile,
+  ScopeAvailability,
+  Selection,
+  SourceRange,
+} from './domain.js';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -96,22 +103,27 @@ export type ClientFrame =
   | (Frame<'echo'> & { payload: string })
   | (Frame<'session.open'> & { selection: Selection })
   | (Frame<'session.resume'> & { sessionId: string })
-  | (Frame<'turn.submit'> & { sessionId: string; prompt: string })
+  | (Frame<'turn.submit'> & { sessionId: string; prompt: string; scope?: EditScope })
   | (Frame<'turn.accept'> & { sessionId: string; turnId: string })
   | (Frame<'turn.reject'> & { sessionId: string; turnId: string })
   | (Frame<'turn.abort'> & { sessionId: string; turnId: string })
   | (Frame<'preview.lost'> & { sessionId: string; turnId: string })
   | (Frame<'config.set'> & { config: FrexRuntimeConfig })
-  | (Frame<'config.get'> & Record<string, never>)
-  | (Frame<'config.test'> & { provider: ProviderConfigEntry });
+  | (Frame<'config.get'> & Record<string, never>);
 
 export type ServerFrame =
   | (Frame<'hello.ok'> & { root: string; capabilities: string[] })
   | (Frame<'echo.ok'> & { payload: string })
-  | (Frame<'session.ok'> & { sessionId: string; range: SourceRange; profile: ProjectProfile })
+  | (Frame<'session.ok'> & {
+      sessionId: string;
+      range: SourceRange;
+      profile: ProjectProfile;
+      scopeInfo?: ScopeAvailability;
+      contextFiles?: string[];
+    })
   | (Frame<'turn.delta'> & { turnId: string; text: string })
   | (Frame<'turn.patch'> & { turnId: string; patch: Patch; route: 'A' | 'B' })
-  | (Frame<'preview.css'> & { turnId: string; css: string })
+  | (Frame<'preview.css'> & { turnId: string; css: string; instanceScoped?: boolean })
   | (Frame<'preview.disk'> & { turnId: string; files: string[]; tiers: MatchTier[] })
   | (Frame<'turn.committed'> & { turnId: string; files: string[] })
   | (Frame<'turn.reverted'> & { turnId: string; files: string[] })
@@ -119,8 +131,7 @@ export type ServerFrame =
   | (Frame<'error'> & { code: ErrorCode; message: string; turnId?: string })
   | (Frame<'notice'> & { kind: NoticeKind; detail: string })
   | (Frame<'config.ok'> & { activeChain: string[]; count: number })
-  | (Frame<'config.current'> & { config: FrexRuntimeConfig })
-  | (Frame<'config.test_result'> & { providerId: ProviderId; ok: boolean; message: string; latencyMs?: number });
+  | (Frame<'config.current'> & { config: FrexRuntimeConfig });
 
 export type ClientFrameType = ClientFrame['t'];
 export type ServerFrameType = ServerFrame['t'];

@@ -29,7 +29,11 @@ export default defineBackground(() => {
         try {
           const res = (await browser.storage.local.get('frex:settings')) as Record<string, any>;
           const stored = res['frex:settings'];
-          if (stored && Array.isArray(stored.providers)) {
+          if (
+            stored &&
+            Array.isArray(stored.providers) &&
+            stored.providers.some((p: any) => typeof p?.apiKey === 'string' && p.apiKey.trim().length > 0)
+          ) {
             transport?.send({ t: 'config.set', config: stored } as any);
           }
         } catch {}
@@ -45,7 +49,7 @@ export default defineBackground(() => {
 
   async function pair(token: string): Promise<void> {
     const stored = await browser.storage.session.get('token');
-    if (stored.token === token && transport) return; // already paired with this token
+    if (stored.token === token && transport && transport.status !== 'closed') return;
 
     await browser.storage.session.set({ token });
     transport?.close();
@@ -75,8 +79,10 @@ export default defineBackground(() => {
         return Promise.resolve({ status, detail: statusDetail });
 
       case 'frex:pair':
-        if (typeof msg.token === 'string') void pair(msg.token);
-        return Promise.resolve({ ok: true });
+        if (typeof msg.token === 'string') {
+          return pair(msg.token).then(() => ({ ok: true }));
+        }
+        return Promise.resolve({ ok: false });
 
       case 'frex:send':
         if (!transport) return Promise.resolve({ ok: false, reason: 'not paired' });

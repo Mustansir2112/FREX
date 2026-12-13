@@ -7,6 +7,7 @@
  */
 import { stripLineNumbers } from '../composer.js';
 import {
+  allowedFilesFromBlocks,
   EMPTY_USAGE,
   ProviderError,
   toPatch,
@@ -42,7 +43,13 @@ export class RecordedProvider implements Provider {
     for (const d of next.deltas ?? []) handlers.onDelta?.(d);
 
     const targetFile = /<file path="([^"]+)">/.exec(req.blocks.fileBlock)?.[1] ?? '';
-    const result = toPatch(next.toolInput, targetFile, stripLineNumbers);
+    const allowed = req.allowedFiles ? new Set(req.allowedFiles) : allowedFilesFromBlocks(req.blocks);
+    const result = toPatch(
+      next.toolInput,
+      targetFile,
+      stripLineNumbers,
+      allowed.size > 1 ? allowed : undefined,
+    );
     if ('error' in result) throw new ProviderError(`invalid patch: ${result.error}`, true);
 
     return {

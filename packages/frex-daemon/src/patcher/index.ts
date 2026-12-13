@@ -5,7 +5,7 @@
  * Applies exact, normalized, or fuzzy edits to source text while preserving
  * byte-for-byte formatting, BOM, line breaks, and indentation.
  */
-import type { Edit } from 'frex-shared';
+import type { Edit, MatchTier } from 'frex-shared';
 import { occurrences } from './exact.js';
 import { bestWindow } from './fuzzy.js';
 import { normalizedMatch, reindentForTier2b } from './normalized.js';
@@ -58,6 +58,64 @@ export function applyEdits(source: string, edits: Edit[]): PatchResult {
     return { ok: false, output: source, applied, unmatched };
   }
   return { ok: true, output: current, applied };
+}
+
+export type MultiFilePatchResult =
+  | {
+      ok: true;
+      outputs: Map<string, { before: string; after: string; tiers: MatchTier[] }>;
+      tiers: MatchTier[];
+    }
+  | { ok: false; outputs: Map<string, { before: string; after: string; tiers: MatchTier[] }>; unmatched: UnmatchedEdit[] };
+
+/**
+ * Applies edits grouped across multiple files atomically.
+ * If any edit in any file fails, returns `{ ok: false, unmatched }`.
+ */
+export function applyMultiFileEdits(
+  sources: ReadonlyMap<string, string>,
+  edits: Edit[],
+): MultiFilePatchResult {
+  const byFile = new Map<string, Edit[]>();
+  for (const edit of edits) {
+    const list = byFile.get(edit.file) ?? [];
+    list.push(edit);
+    byFile.set(edit.file, list);
+  }
+
+  const outputs = new Map<string, { before: string; after: string; tiers: MatchTier[] }>();
+  const allUnmatched: UnmatchedEdit[] = [];
+  const allTiers: MatchTier[] = [];
+
+  for (const [file, fileEdits] of byFile) {
+    const src = sources.get(file);
+    if (src === undefined) {
+      for (const [index, edit] of fileEdits.entries()) {
+        allUnmatched.push({
+          edit,
+          index,
+          reason: `file "${file}" is not loaded in context`,
+          best: null,
+          runnerUp: null,
+        });
+      }
+      continue;
+    }
+
+    const r = applyEdits(src, fileEdits);
+    if (!r.ok) {
+      allUnmatched.push(...r.unmatched);
+    } else {
+      const tiers = r.applied.map((a) => a.tier);
+      allTiers.push(...tiers);
+      outputs.set(file, { before: src, after: r.output, tiers });
+    }
+  }
+
+  if (allUnmatched.length > 0) {
+    return { ok: false, outputs: new Map(), unmatched: allUnmatched };
+  }
+  return { ok: true, outputs, tiers: allTiers };
 }
 
 export function applyOne(source: string, edit: Edit): OneResult {

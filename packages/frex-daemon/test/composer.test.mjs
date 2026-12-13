@@ -110,7 +110,7 @@ describe('the tool schema', () => {
   test('nested edit objects are closed too', () => {
     const items = PROPOSE_PATCH_TOOL.input_schema.properties.edits.items;
     assert.equal(items.additionalProperties, false);
-    assert.deepEqual([...items.required].sort(), ['replace', 'search']);
+    assert.deepEqual([...items.required].sort(), ['file', 'replace', 'search']);
   });
 });
 
@@ -137,6 +137,29 @@ describe('block content', () => {
     assert.match(t, /location: src\/Modal\.tsx:2:10/);
     assert.match(t, /justifyContent: flex-start/);
     assert.match(t, /<request>\nright-align these\n<\/request>/); // trimmed
+  });
+
+  test('compose renders related_file blocks and scope block deterministically', () => {
+    const c = compose(
+      input({
+        relatedFiles: [
+          { path: 'src/pages/Pricing.tsx', role: 'call-site', content: '<Button />' },
+          { path: 'src/components/Button.styles.ts', role: 'style', content: 'export const s = 1;' },
+        ],
+        scope: 'instance',
+        scopeInfo: {
+          canScopeToInstance: true,
+          instanceTargetFile: 'src/pages/Pricing.tsx',
+          globalTargetFile: 'src/components/Button.tsx',
+          usageCount: 4,
+          sampleUsageFiles: ['src/pages/Pricing.tsx', 'src/pages/Home.tsx'],
+        },
+      }),
+    );
+    assert.match(c.fileBlock, /<related_file path="src\/components\/Button\.styles\.ts" role="style">/);
+    assert.match(c.fileBlock, /<related_file path="src\/pages\/Pricing\.tsx" role="call-site">/);
+    assert.match(c.turnBlock, /<scope mode="instance">/);
+    assert.match(c.turnBlock, /shared_usage_count: 4/);
   });
 });
 
@@ -176,10 +199,32 @@ describe('toPatch', () => {
     assert.equal(patch.edits[0].file, 'src/Modal.tsx');
   });
 
-  test('stamps the SESSION file on every edit, ignoring anything the model says', () => {
-    // docs/03-TECH-PRIMER.md §4.5: the model is never consulted about paths.
+  test('stamps the SESSION file on every edit when no allowlist is provided', () => {
+    // Legacy 3-arg call stamps targetFile cleanly
     const hostile = { ...ok, edits: [{ ...ok.edits[0], file: '../../.bashrc' }] };
     assert.equal(toPatch(hostile, 'src/Modal.tsx', strip).patch.edits[0].file, 'src/Modal.tsx');
+  });
+
+  test('validates multi-file edits against allowedFiles and rejects unallowed paths', () => {
+    const allow = new Set(['src/Modal.tsx', 'src/pages/PricingPage.tsx']);
+    const multi = {
+      kind: 'cosmetic',
+      rationale: 'Update button on PricingPage only',
+      shadow_css: 'color: red;',
+      edits: [
+        { file: 'src/pages/PricingPage.tsx', search: '<Button>', replace: '<Button className="bg-red-600">' },
+      ],
+    };
+    const okRes = toPatch(multi, 'src/Modal.tsx', strip, allow);
+    assert.equal(okRes.patch.edits[0].file, 'src/pages/PricingPage.tsx');
+    assert.equal(okRes.patch.kind, 'structural'); // editing another file cannot use Route A shadow_css
+
+    const evil = {
+      ...multi,
+      edits: [{ file: '../../etc/passwd', search: 'a', replace: 'b' }],
+    };
+    const badRes = toPatch(evil, 'src/Modal.tsx', strip, allow);
+    assert.ok('error' in badRes);
   });
 
   test('downgrades cosmetic-without-css to structural', () => {

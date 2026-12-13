@@ -3,6 +3,31 @@ import type { Anchor } from './anchor.js';
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
+export type EditScope = 'instance' | 'global' | 'auto';
+
+export type CallSiteFrame = {
+  anchor: Anchor | null;
+  componentName: string;
+  file?: string;
+  line?: number;
+  col?: number;
+};
+
+export type ScopeAvailability = {
+  canScopeToInstance: boolean;
+  instanceTargetFile?: string;
+  globalTargetFile: string;
+  usageCount: number;
+  sampleUsageFiles: string[];
+};
+
+export type RelatedFileRole = 'definition' | 'call-site' | 'dependency' | 'style';
+
+export type RelatedFileInfo = {
+  path: string;
+  role: RelatedFileRole;
+};
+
 export type Selection = {
   anchor: Anchor;
   rect: Rect;
@@ -14,6 +39,10 @@ export type Selection = {
   ancestors: Anchor[];
   /** The DOM tagName, which may differ from anchor.tag (<Button> → 'button'). */
   domTag: string;
+  /** React Fiber owner/call-site stack above the clicked element. */
+  callSiteChain?: CallSiteFrame[];
+  /** Unique structural DOM path key identifying the exact clicked instance. */
+  instanceKey?: string;
 };
 
 export type SourceRange = {

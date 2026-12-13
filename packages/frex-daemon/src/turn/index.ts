@@ -2,23 +2,26 @@
  * Turn lifecycle coordinator.
  *
  * docs/01-HLD.md §7, docs/02-LLD.md §7.
- * Coordinates prompt assembly, provider calls, patch validation, and route classification.
+ * Coordinates multi-file context loading, prompt assembly, provider calls,
+ * multi-file patch validation, and route classification.
  * Does not write to disk (file writes are owned strictly by the journal).
  */
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import type { MatchTier, Patch } from 'frex-shared';
+import type { EditScope, MatchTier, Patch } from 'frex-shared';
+import { classifyMultiFile } from '../classifier/index.js';
+import { buildComponentContext } from '../context/index.js';
 import { compose } from '../composer/index.js';
-import { classify, diffFacts } from '../classifier/index.js';
 import { jail } from '../fsjail.js';
+import { applyMultiFileEdits, describeUnmatched } from '../patcher/index.js';
 import { resolve as resolveAnchor } from '../resolver.js';
-import { siblingStyles } from '../sniffer/index.js';
 import { hashSource, type Session } from '../sessions.js';
-import { applyEdits, describeUnmatched } from '../patcher/index.js';
+import { siblingStyles } from '../sniffer/index.js';
 import { defaultHistoryStore } from './history-store.js';
 import { callWithRetry } from './retry.js';
 import {
   TurnError,
+  type FileTurnOutput,
   type TurnDeps,
   type TurnHandlers,
   type TurnOutcome,
@@ -63,6 +66,7 @@ export async function runTurn(
   deps: TurnDeps,
   handlers: TurnHandlers = {},
   signal?: AbortSignal,
+  scope: EditScope = 'auto',
 ): Promise<TurnOutcome> {
   const abs = jail(deps.root, session.anchor.file);
 
@@ -73,7 +77,7 @@ export async function runTurn(
     throw new TurnError(`cannot read ${session.anchor.file}`, 'ANCHOR_NOT_FOUND');
   }
 
-  // External-edit guard: re-resolve if the file moved under us
+  // External-edit guard: re-resolve if the primary file moved under us
   const currentHash = hashSource(source);
   if (currentHash !== session.sourceHash) {
     const re = resolveAnchor(source, session.anchor.file, session.anchor);
@@ -84,13 +88,43 @@ export async function runTurn(
     session = deps.sessions.get(session.id) ?? session;
   }
 
-  const siblings = siblingStyles(deps.root, session.anchor.file).map((p) => ({
-    path: p,
-    content: readOrEmpty(jailSafe(deps.root, p)),
-  }));
+  // Build fresh multi-file component context (call site, definition, styles, dependencies)
+  const ctx = buildComponentContext(deps.root, session.selection, session.range);
+  const sources = new Map<string, string>();
+  const currentHashes: Record<string, string> = {};
+
+  sources.set(session.anchor.file, source);
+  currentHashes[session.anchor.file] = currentHash;
+
+  for (const rel of ctx.relatedFiles) {
+    sources.set(rel.path, rel.content);
+    currentHashes[rel.path] = hashSource(rel.content);
+  }
+
+  const siblings = siblingStyles(deps.root, session.anchor.file).map((p) => {
+    const content = readOrEmpty(jailSafe(deps.root, p));
+    if (!sources.has(p) && content) {
+      sources.set(p, content);
+      currentHashes[p] = hashSource(content);
+    }
+    return { path: p, content };
+  });
 
   const mem = defaultHistoryStore.getMemory(session.id);
   const pendingNotes = defaultHistoryStore.getNotes(session.id);
+
+  // Determine every file whose bytes changed since history was listed
+  const changedFiles: Array<{ path: string; source: string }> = [];
+  if (mem) {
+    const prevHashes = mem.listedHashes ?? { [session.anchor.file]: mem.listedHash };
+    for (const [filePath, fileSrc] of sources) {
+      if (prevHashes[filePath] !== currentHashes[filePath]) {
+        changedFiles.push({ path: filePath, source: fileSrc });
+      }
+    }
+  }
+
+  const scopeInfo = session.scopeInfo ?? ctx.scopeInfo;
 
   const blocks = compose({
     profile: session.profile,
@@ -98,40 +132,79 @@ export async function runTurn(
     selection: session.selection,
     source,
     siblings,
+    relatedFiles: ctx.relatedFiles,
     prompt,
+    scope,
+    scopeInfo,
     fileChangedSinceHistory: !!mem && mem.listedHash !== currentHash,
+    changedFiles: changedFiles.length > 0 ? changedFiles : undefined,
     notes: pendingNotes,
   });
 
-  const applied: { output: string; tiers: MatchTier[] } = { output: source, tiers: [] };
+  const allowedFiles = [...sources.keys()];
+
+  const applied: {
+    outputs: Map<string, { before: string; after: string; tiers: MatchTier[] }>;
+    tiers: MatchTier[];
+  } = { outputs: new Map(), tiers: [] };
+
   const check = (patch: Patch): string | null => {
-    const r = applyEdits(source, patch.edits);
+    const r = applyMultiFileEdits(sources, patch.edits);
     if (r.ok) {
-      applied.output = r.output;
-      applied.tiers = r.applied.map((a) => a.tier);
+      applied.outputs = r.outputs;
+      applied.tiers = r.tiers;
       return null;
     }
     return (
-      'Some search blocks were not found exactly once in the current file. ' +
-      'Copy search text byte-for-byte from the listing, without the line-number prefix.\n\n' +
+      'Some search blocks were not found exactly once in the target file(s). ' +
+      'Verify `file` matches a provided <file> or <related_file> path and copy search text byte-for-byte without line-number prefixes.\n\n' +
       describeUnmatched(r.unmatched)
     );
   };
 
-  const result = await callWithRetry(deps, blocks, mem?.history ?? [], check, handlers, signal);
+  const result = await callWithRetry(
+    deps,
+    blocks,
+    mem?.history ?? [],
+    check,
+    handlers,
+    signal,
+    allowedFiles,
+  );
   defaultHistoryStore.clearNotes(session.id);
 
   defaultHistoryStore.setMemory(session.id, {
     history: result.history,
     listedHash: currentHash,
+    listedHashes: currentHashes,
   });
+
+  const fileOutputs: FileTurnOutput[] = [];
+  const diffs: Array<{ file: string; before: string; after: string }> = [];
+  for (const [filePath, out] of applied.outputs) {
+    fileOutputs.push({
+      file: filePath,
+      before: out.before,
+      after: out.after,
+      baseHash: currentHashes[filePath] ?? hashSource(out.before),
+    });
+    diffs.push({ file: filePath, before: out.before, after: out.after });
+  }
+
+  const route = classifyMultiFile(diffs, session.anchor.file, result.patch.kind);
+  const instanceScoped =
+    scope === 'instance' || (scope !== 'global' && scopeInfo.usageCount > 1);
+
+  const primaryOut = applied.outputs.get(session.anchor.file)?.after ?? fileOutputs[0]?.after ?? source;
 
   return {
     turnId: crypto.randomUUID(),
     patch: result.patch,
-    route: classify(diffFacts(source, applied.output, result.patch.kind)),
+    route,
     usage: result.usage,
-    output: applied.output,
+    output: primaryOut,
+    fileOutputs,
+    instanceScoped,
     tiers: applied.tiers,
     baseHash: currentHash,
   };

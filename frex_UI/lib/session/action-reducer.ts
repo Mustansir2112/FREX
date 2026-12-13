@@ -17,6 +17,12 @@ export function reduceAction(
     case 'picked':
       return { phase: 'opening', selection: event.selection, requestId: event.requestId };
 
+    case 'set-scope':
+      if (state.phase === 'ready' || state.phase === 'proposed' || state.phase === 'error') {
+        return { ...state, scope: event.scope };
+      }
+      return state;
+
     case 'dismiss':
       return initialState;
 
@@ -35,6 +41,9 @@ export function reduceAction(
         sessionId: state.sessionId!,
         range: state.range!,
         stack: state.stack,
+        ...(state.scope ? { scope: state.scope } : {}),
+        ...(state.scopeInfo ? { scopeInfo: state.scopeInfo } : {}),
+        ...(state.contextFiles ? { contextFiles: state.contextFiles } : {}),
         prompt,
         requestId: event.requestId,
         progress: '',
@@ -67,6 +76,9 @@ export function reduceAction(
         sessionId: state.sessionId,
         range: state.range,
         stack: state.stack,
+        ...(state.scope ? { scope: state.scope } : {}),
+        ...(state.scopeInfo ? { scopeInfo: state.scopeInfo } : {}),
+        ...(state.contextFiles ? { contextFiles: state.contextFiles } : {}),
       };
 
     case 'transport-lost':
@@ -77,6 +89,9 @@ export function reduceAction(
           sessionId: state.phase === 'generating' ? state.sessionId : null,
           range: state.phase === 'generating' ? state.range : null,
           stack: state.phase === 'generating' ? state.stack : 0,
+          ...(state.phase === 'generating' && state.scope ? { scope: state.scope } : {}),
+          ...(state.phase === 'generating' && state.scopeInfo ? { scopeInfo: state.scopeInfo } : {}),
+          ...(state.phase === 'generating' && state.contextFiles ? { contextFiles: state.contextFiles } : {}),
           code: 'TRANSPORT',
           message: 'Lost connection to the FREX daemon.',
         };

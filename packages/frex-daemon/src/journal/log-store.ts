@@ -23,7 +23,10 @@ export function readJournalEntries(logFile: string): JournalEntry[] {
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line) as JournalEntry;
-      if (typeof e.turnId === 'string') latest.set(e.turnId, e);
+      if (typeof e.turnId === 'string') {
+        const key = typeof e.file === 'string' ? `${e.turnId}\0${e.file}` : e.turnId;
+        latest.set(key, e);
+      }
     } catch {
       // A torn final line from a crash mid-append. Every earlier line is intact.
     }

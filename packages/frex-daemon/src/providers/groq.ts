@@ -6,6 +6,7 @@ import Groq from 'groq-sdk';
 import type { Usage } from 'frex-shared';
 import { PROPOSE_PATCH_TOOL, SYSTEM_PROMPT, stripLineNumbers, type ComposedBlocks } from '../composer.js';
 import {
+  allowedFilesFromBlocks,
   EMPTY_USAGE,
   ProviderError,
   toPatch,
@@ -129,7 +130,8 @@ export class GroqProvider implements Provider {
       );
     }
 
-    const result = toPatch(parsed, targetFile, stripLineNumbers);
+    const allowed = req.allowedFiles ? new Set(req.allowedFiles) : allowedFilesFromBlocks(req.blocks);
+    const result = toPatch(parsed, targetFile, stripLineNumbers, allowed.size > 0 ? allowed : undefined);
     if ('error' in result) {
       throw new ProviderError(`invalid patch: ${result.error}`, true);
     }

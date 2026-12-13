@@ -11,23 +11,13 @@ test('DEFAULT_PROVIDERS defaults to user-specified priority order', () => {
   assert.equal(DEFAULT_PROVIDERS[3].priority, 4);
 });
 
-test('isClientFrame recognises config.set and config.test frames', () => {
+test('isClientFrame recognises config.set and config.get frames', () => {
   assert.equal(
     isClientFrame({
       v: 1,
       id: 'req_1',
       t: 'config.set',
       config: { providers: DEFAULT_PROVIDERS },
-    }),
-    true
-  );
-
-  assert.equal(
-    isClientFrame({
-      v: 1,
-      id: 'req_2',
-      t: 'config.test',
-      provider: DEFAULT_PROVIDERS[0],
     }),
     true
   );
@@ -43,4 +33,18 @@ test('isClientFrame recognises config.set and config.test frames', () => {
 
   assert.equal(isClientFrame({ t: 'config.set' }), false);
   assert.equal(isClientFrame(null), false);
+});
+
+test('isClientFrame recognises scoped turn.submit frames', () => {
+  assert.equal(
+    isClientFrame({
+      v: 1,
+      id: 'req_4',
+      t: 'turn.submit',
+      sessionId: 'sess_1',
+      prompt: 'make this button red',
+      scope: 'instance',
+    }),
+    true
+  );
 });

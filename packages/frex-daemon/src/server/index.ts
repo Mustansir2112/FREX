@@ -67,14 +67,19 @@ export function createDaemon(opts: DaemonOptions): Daemon {
       if (!isClientFrame(parsed)) {
         return sendError(ws, 'n/a', 'BAD_REQUEST', 'frame is missing v/id/t');
       }
-      routeFrame(client, parsed, {
-        opts,
-        sessions,
-        journal,
-        inflight,
-        pendingA,
-        log,
-      });
+      try {
+        routeFrame(client, parsed, {
+          opts,
+          sessions,
+          journal,
+          inflight,
+          pendingA,
+          log,
+        });
+      } catch (err) {
+        log(`[frex] unhandled frame error for ${parsed.t}: ${(err as Error).message}`);
+        sendError(ws, parsed.id, 'BAD_REQUEST', err instanceof Error ? err.message : String(err));
+      }
     });
 
     ws.on('close', () => clients.delete(client));

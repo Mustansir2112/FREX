@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createDaemon } from './server.js';
 import { mintToken } from './security.js';
 import { isStale, readLock, removeLock, writeLock } from './lockfile.js';
-import { configPath, loadConfig } from './config.js';
+import { loadConfig } from './config.js';
 import { createProviderChain } from './providers/factory.js';
 import type { Provider } from './providers/types.js';
 import { Journal } from './journal.js';

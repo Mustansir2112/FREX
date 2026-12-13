@@ -9,6 +9,7 @@ import {
 } from 'frex-shared';
 import type { Journal } from '../journal/index.js';
 import type { SessionStore } from '../sessions.js';
+import { checkToken } from '../security.js';
 import { handleSessionOpen } from './session-handler.js';
 import {
   handleAccept,
@@ -18,7 +19,7 @@ import {
 } from './turn-handler.js';
 import { send, sendError } from './transport.js';
 import type { Client, DaemonOptions, PendingPatch } from './types.js';
-import { createProviderChain, testProviderConnection } from '../providers/factory.js';
+import { createProviderChain } from '../providers/factory.js';
 import { getRuntimeConfig, saveRuntimeConfig } from '../config.js';
 
 export type RouterContext = {
@@ -48,6 +49,11 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
 
   switch (frame.t) {
     case 'hello':
+      if (!checkToken(opts.token, frame.token)) {
+        sendError(ws, frame.id, 'AUTH_FAILED', 'invalid pairing token');
+        ws.close(CLOSE_AUTH_FAILED, 'auth failed');
+        return;
+      }
       client.helloed = true;
       send(ws, {
         v: PROTOCOL_VERSION,
@@ -59,7 +65,6 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
           'session.open',
           'config.set',
           'config.get',
-          'config.test',
           ...(opts.provider ? ['turn.submit', 'turn.accept', 'turn.reject', 'preview.lost'] : []),
         ],
       });
@@ -136,41 +141,13 @@ export function routeFrame(client: Client, frame: ClientFrame, ctx: RouterContex
     }
 
     case 'config.get': {
-      const current = getRuntimeConfig();
+      const current = getRuntimeConfig(process.env, opts.root);
       send(ws, {
         v: PROTOCOL_VERSION,
         id: frame.id,
         t: 'config.current',
         config: current,
       });
-      return;
-    }
-
-    case 'config.test': {
-      void (async () => {
-        try {
-          const result = await testProviderConnection(frame.provider);
-          send(ws, {
-            v: PROTOCOL_VERSION,
-            id: frame.id,
-            t: 'config.test_result',
-            providerId: frame.provider.id,
-            ok: result.ok,
-            message: result.message,
-            latencyMs: result.latencyMs,
-          });
-        } catch (err) {
-          send(ws, {
-            v: PROTOCOL_VERSION,
-            id: frame.id,
-            t: 'config.test_result',
-            providerId: frame.provider.id,
-            ok: false,
-            message: (err as Error).message || String(err),
-            latencyMs: 0,
-          });
-        }
-      })();
       return;
     }
 

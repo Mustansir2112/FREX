@@ -462,3 +462,74 @@ describe('Route A — a CSS preview is a real pending change', () => {
     }
   });
 });
+
+describe('multi-file context and scope selection', () => {
+  it('defaults scope to instance when shared component can scope to instance', () => {
+    const s = run(
+      { type: 'picked', selection, requestId: 'o1' },
+      f({
+        id: 'o1',
+        t: 'session.ok',
+        sessionId: 'S',
+        range,
+        profile: {},
+        contextFiles: ['src/components/Button.tsx', 'src/pages/Pricing.tsx'],
+        scopeInfo: {
+          canScopeToInstance: true,
+          instanceTargetFile: 'src/pages/Pricing.tsx',
+          globalTargetFile: 'src/components/Button.tsx',
+          usageCount: 3,
+          sampleUsageFiles: ['src/pages/Pricing.tsx'],
+        },
+      }),
+    );
+    expect(s.phase).toBe('ready');
+    if (s.phase === 'ready') {
+      expect(s.scope).toBe('instance');
+      expect(s.contextFiles?.length).toBe(2);
+      expect(s.scopeInfo?.usageCount).toBe(3);
+    }
+  });
+
+  it('set-scope toggles between instance and global and survives submit/patch/refine', () => {
+    const s = run(
+      ...toReady,
+      { type: 'set-scope', scope: 'global' },
+      { type: 'submit', prompt: 'make button blue', requestId: 't1' },
+      f({ id: 't1', t: 'turn.patch', turnId: 'T', patch, route: 'A' }),
+      f({ id: 't1', t: 'preview.css', turnId: 'T', css: 'color: blue;', instanceScoped: false }),
+      { type: 'refine' },
+    );
+    expect(s.phase).toBe('ready');
+    if (s.phase === 'ready') {
+      expect(s.scope).toBe('global');
+    }
+  });
+
+  it('turn.committed clears applied and rejecting a CSS preview preserves earlier disk stack', () => {
+    const committed = run(
+      ...toProposed,
+      f({ id: 't1', t: 'preview.disk', turnId: 'T', files: ['src/Modal.tsx'], tiers: [1] }),
+      { type: 'accept', requestId: 'a1' },
+      f({ id: 'a1', t: 'turn.committed', turnId: 'T', files: ['src/Modal.tsx'] }),
+    );
+    if (committed.phase === 'proposed') {
+      expect(committed.applied).toBe(false);
+      expect(committed.stack).toBe(0);
+    }
+
+    const stackedCssReverted = run(
+      ...toProposed,
+      f({ id: 't1', t: 'preview.disk', turnId: 'T', files: ['src/Modal.tsx'], tiers: [1] }),
+      { type: 'submit', prompt: 'now make red', requestId: 't2' },
+      f({ id: 't2', t: 'turn.patch', turnId: 'T2', patch, route: 'A' }),
+      f({ id: 't2', t: 'preview.css', turnId: 'T2', css: 'color: red;' }),
+      { type: 'reject', requestId: 'r2' },
+      f({ id: 'r2', t: 'turn.reverted', turnId: 'T2', files: [] }),
+    );
+    if (stackedCssReverted.phase === 'proposed') {
+      expect(stackedCssReverted.stack).toBe(1);
+      expect(stackedCssReverted.applied).toBe(true);
+    }
+  });
+});

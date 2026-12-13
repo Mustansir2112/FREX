@@ -34,9 +34,13 @@ export type Client = {
   helloed: boolean;
 };
 
-export type PendingPatch = {
-  turnId: string;
+export type PendingPatchFile = {
   rel: string;
   output: string;
   baseHash: string;
+};
+
+export type PendingPatch = {
+  turnId: string;
+  files: PendingPatchFile[];
 };

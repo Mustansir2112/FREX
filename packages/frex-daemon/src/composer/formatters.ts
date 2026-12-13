@@ -6,6 +6,7 @@
  * and with sorted collections.
  */
 import type { ProjectProfile, Selection, SourceRange } from 'frex-shared';
+import type { ContextFile } from '../context/types.js';
 import { MAX_SIBLING_CHARS, type SiblingStyle, type TurnExtras } from './contracts.js';
 import { numberLines } from './line-numbers.js';
 
@@ -30,10 +31,18 @@ export function buildProfileBlock(profile: ProjectProfile): string {
 }
 
 /**
- * Builds the target file block, plus any co-located sibling stylesheets.
+ * Builds the target file block, plus co-located sibling stylesheets and
+ * segregated component context files (call sites, definitions, styles, hooks).
  */
-export function buildFileBlock(file: string, source: string, siblings: SiblingStyle[]): string {
+export function buildFileBlock(
+  file: string,
+  source: string,
+  siblings: SiblingStyle[],
+  relatedFiles: ContextFile[] = [],
+): string {
   const lines = [`<file path="${file}">`, numberLines(source), '</file>'];
+
+  const siblingPaths = new Set(siblings.map((s) => s.path));
 
   // Sorted by path: an unsorted list would reorder between runs and invalidate the cache.
   for (const s of [...siblings].sort((a, b) => a.path.localeCompare(b.path))) {
@@ -46,11 +55,24 @@ export function buildFileBlock(file: string, source: string, siblings: SiblingSt
       '</stylesheet>',
     );
   }
+
+  for (const rel of [...relatedFiles].sort((a, b) => a.path.localeCompare(b.path))) {
+    // Avoid duplicating CSS files already included via siblingStyles
+    if (siblingPaths.has(rel.path)) continue;
+    lines.push(
+      '',
+      `<related_file path="${rel.path}" role="${rel.role}">`,
+      numberLines(rel.content),
+      '</related_file>',
+    );
+  }
+
   return lines.join('\n');
 }
 
 /**
- * Builds the volatile turn block (target element, rendered styles, developer request).
+ * Builds the volatile turn block (target element, call-site chain, scope,
+ * rendered styles, developer request).
  */
 export function buildTurnBlock(
   range: SourceRange,
@@ -67,31 +89,63 @@ export function buildTurnBlock(
   if (extras.notes && extras.notes.length > 0) {
     head.push('<notes>', ...extras.notes, '</notes>', '');
   }
-  if (extras.currentFile) {
+
+  const changedList =
+    extras.currentFiles && extras.currentFiles.length > 0
+      ? [...extras.currentFiles].sort((a, b) => a.path.localeCompare(b.path))
+      : extras.currentFile
+        ? [extras.currentFile]
+        : [];
+
+  for (const cf of changedList) {
     head.push(
-      `<current_file path="${extras.currentFile.path}">`,
+      `<current_file path="${cf.path}">`,
       'The file has changed since the listing earlier in this conversation. Quote search text from THIS version.',
-      numberLines(extras.currentFile.source),
+      numberLines(cf.source),
       '</current_file>',
       '',
     );
   }
 
-  return [
-    ...head,
+  const targetLines = [
     '<target>',
     `jsx_tag: ${selection.anchor.tag}`,
     `dom_tag: ${selection.domTag}`,
     `location: ${range.file}:${range.startLine}:${range.startCol}`,
-    '',
-    '<source_range>',
-    range.text,
-    '</source_range>',
-    '',
-    '<rendered_styles>',
-    computed,
-    '</rendered_styles>',
-    '</target>',
+  ];
+
+  if (selection.callSiteChain && selection.callSiteChain.length > 0) {
+    const chainStr = selection.callSiteChain
+      .map((c) => `${c.componentName}${c.file ? ` (${c.file}${c.line ? `:${c.line}` : ''})` : ''}`)
+      .join(' <- ');
+    targetLines.push(`call_site_chain: ${chainStr}`);
+  }
+
+  targetLines.push('', '<source_range>', range.text, '</source_range>', '', '<rendered_styles>', computed, '</rendered_styles>', '</target>');
+
+  const scopeLines: string[] = [];
+  if (extras.scope || extras.scopeInfo) {
+    const mode = extras.scope ?? 'auto';
+    scopeLines.push('', `<scope mode="${mode}">`);
+    if (extras.scopeInfo) {
+      scopeLines.push(
+        `global_component_file: ${extras.scopeInfo.globalTargetFile}`,
+        `shared_usage_count: ${extras.scopeInfo.usageCount}`,
+      );
+      if (extras.scopeInfo.instanceTargetFile) {
+        scopeLines.push(`instance_call_site_file: ${extras.scopeInfo.instanceTargetFile}`);
+      }
+      if (extras.scopeInfo.sampleUsageFiles.length > 0) {
+        scopeLines.push(`used_in: ${extras.scopeInfo.sampleUsageFiles.join(', ')}`);
+      }
+    }
+    scopeLines.push('</scope>');
+  }
+
+  return [
+    ...head,
+    ...targetLines,
+    ...scopeLines,
     '',
     '<request>',
     prompt.trim(),

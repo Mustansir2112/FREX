@@ -6,6 +6,7 @@
 import type { Usage } from 'frex-shared';
 import { PROPOSE_PATCH_TOOL, SYSTEM_PROMPT, stripLineNumbers, type ComposedBlocks } from '../composer.js';
 import {
+  allowedFilesFromBlocks,
   EMPTY_USAGE,
   ProviderError,
   toPatch,
@@ -51,9 +52,7 @@ export class OpenAICompatibleProvider implements Provider {
     const targetFile = fileFromBlocks(req.blocks);
     const model = req.model || this.defaultModel;
 
-    let accumulatedArgs = '';
-    let toolCallId = '';
-    let toolCallName = '';
+    const toolCalls = new Map<number, { id: string; name: string; args: string }>();
     let finishReason: string | null = null;
     let usage: Usage = { ...EMPTY_USAGE };
 
@@ -75,14 +74,6 @@ export class OpenAICompatibleProvider implements Provider {
               type: 'function',
               function: {
                 name: PROPOSE_PATCH_TOOL.name,
-                description: PROPOSE_PATCH_TOOL.description,
-                parameters: PROPOSE_PATCH_TOOL.input_schema,
-              },
-            },
-            {
-              type: 'function',
-              function: {
-                name: 'propose_pair',
                 description: PROPOSE_PATCH_TOOL.description,
                 parameters: PROPOSE_PATCH_TOOL.input_schema,
               },
@@ -153,9 +144,12 @@ export class OpenAICompatibleProvider implements Provider {
           }
           if (choice?.delta?.tool_calls) {
             for (const tc of choice.delta.tool_calls) {
-              if (tc.id) toolCallId = tc.id;
-              if (tc.function?.name) toolCallName = tc.function.name;
-              if (tc.function?.arguments) accumulatedArgs += tc.function.arguments;
+              const idx = typeof tc.index === 'number' ? tc.index : 0;
+              const entry = toolCalls.get(idx) ?? { id: '', name: '', args: '' };
+              if (tc.id) entry.id = tc.id;
+              if (tc.function?.name) entry.name = tc.function.name;
+              if (tc.function?.arguments) entry.args += tc.function.arguments;
+              toolCalls.set(idx, entry);
             }
           }
           if (choice?.finish_reason) {
@@ -182,6 +176,13 @@ export class OpenAICompatibleProvider implements Provider {
       throw new ProviderError(`${this.name} response hit token limit before completing`, true);
     }
 
+    const primaryCall =
+      [...toolCalls.values()].find((t) => t.name === PROPOSE_PATCH_TOOL.name) ??
+      toolCalls.get(0);
+    const toolCallId = primaryCall?.id ?? '';
+    const toolCallName = primaryCall?.name ?? '';
+    const accumulatedArgs = primaryCall?.args ?? '';
+
     if (!accumulatedArgs.trim()) {
       throw new ProviderError(`${this.name} returned no propose_patch call`, true);
     }
@@ -196,7 +197,8 @@ export class OpenAICompatibleProvider implements Provider {
       );
     }
 
-    const result = toPatch(parsed, targetFile, stripLineNumbers);
+    const allowed = req.allowedFiles ? new Set(req.allowedFiles) : allowedFilesFromBlocks(req.blocks);
+    const result = toPatch(parsed, targetFile, stripLineNumbers, allowed.size > 0 ? allowed : undefined);
     if ('error' in result) {
       throw new ProviderError(`invalid patch from ${this.name}: ${result.error}`, true);
     }

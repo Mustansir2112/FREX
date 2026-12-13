@@ -60,16 +60,26 @@ export function jail(root: string, requested: unknown, opts: JailOptions = {}): 
   // know about symlinks, which is what the realpath step below is for.
   const abs = path.resolve(realRoot, requested);
 
-  // Resolve the deepest EXISTING ancestor: the target file may not exist yet
-  // (a new file is legitimate), but a symlinked parent directory is still an
-  // escape and resolve() would not catch it.
+  // Resolve the deepest existing entry (using lstat so dangling symlinks are caught
+  // rather than silently skipped to their parent directory).
   let probe = abs;
-  while (!fs.existsSync(probe)) {
-    const parent = path.dirname(probe);
-    if (parent === probe) throw new JailViolation('no existing ancestor', requested);
-    probe = parent;
+  while (true) {
+    try {
+      fs.lstatSync(probe);
+      break;
+    } catch {
+      const parent = path.dirname(probe);
+      if (parent === probe) throw new JailViolation('no existing ancestor', requested);
+      probe = parent;
+    }
   }
-  const realProbe = fs.realpathSync(probe);
+
+  let realProbe: string;
+  try {
+    realProbe = fs.realpathSync(probe);
+  } catch {
+    throw new JailViolation('unresolvable symlink target', requested);
+  }
 
   // The separator matters: without it, root "/home/user" would accept
   // "/home/user2/x" on a plain prefix comparison.
@@ -78,20 +88,25 @@ export function jail(root: string, requested: unknown, opts: JailOptions = {}): 
     throw new JailViolation('path escapes the project root', requested);
   }
 
-  // Re-derive the relative path from the REAL location, so a symlink that stays
-  // inside the root cannot smuggle a denied segment past this check.
-  const relFromRoot = path.relative(realRoot, abs);
+  // Re-derive the canonical path using realProbe + trailing uncreated suffix,
+  // so an intra-root symlink pointing into .git/node_modules/.frex is caught.
+  const tail = path.relative(probe, abs);
+  const canonical = tail ? path.join(realProbe, tail) : realProbe;
+  const relFromRoot = path.relative(realRoot, canonical);
+  if (relFromRoot.startsWith('..') || path.isAbsolute(relFromRoot)) {
+    throw new JailViolation('path escapes the project root', requested);
+  }
   for (const segment of relFromRoot.split(path.sep)) {
     if (DENIED_SEGMENTS.has(segment)) {
       throw new JailViolation(`path enters a denied directory: ${segment}`, requested);
     }
   }
 
-  if (!opts.allowAnyExtension && !ALLOWED_EXTENSIONS.has(path.extname(abs).toLowerCase())) {
-    throw new JailViolation(`extension not allowed: ${path.extname(abs) || '(none)'}`, requested);
+  if (!opts.allowAnyExtension && !ALLOWED_EXTENSIONS.has(path.extname(canonical).toLowerCase())) {
+    throw new JailViolation(`extension not allowed: ${path.extname(canonical) || '(none)'}`, requested);
   }
 
-  return abs;
+  return canonical;
 }
 
 /** True when `requested` is safely inside `root`. Never throws. */

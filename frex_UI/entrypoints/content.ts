@@ -87,7 +87,7 @@ export default defineContentScript({
     ctx.addEventListener(document, 'keydown', (e: KeyboardEvent) => {
       // Local hotkey as well as the browser command, so it still works on
       // pages where the command did not register.
-      if (e.key === 'F' && e.ctrlKey && e.shiftKey) {
+      if ((e.key.toLowerCase() === 'f' || e.code === 'KeyF') && e.ctrlKey && e.shiftKey) {
         e.preventDefault();
         picker.toggle();
         return;

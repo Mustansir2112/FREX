@@ -12,22 +12,33 @@ import { syncSession } from './session-handler.js';
 import { send, sendError } from './transport.js';
 import type { DaemonOptions, PendingPatch } from './types.js';
 
-/** Writes a parked Route A patch to disk. */
+/** Writes a parked Route A patch (one or more files) atomically to disk. */
 export function flushPendingA(
   sessionId: string,
   pendingA: Map<string, PendingPatch>,
   sessions: SessionStore,
   journal: Journal,
   root: string,
-): string | null {
+): string[] {
   const parked = pendingA.get(sessionId);
-  if (!parked) return null;
+  if (!parked) return [];
   const session = sessions.get(sessionId);
-  if (!session) return null;
-  journal.write(parked.turnId, sessionId, parked.rel, jail(root, parked.rel), parked.output, parked.baseHash);
+  if (!session) return [];
+
+  const batch = parked.files.map((pf) => ({
+    rel: pf.rel,
+    abs: jail(root, pf.rel),
+    content: pf.output,
+    expectedSha1: pf.baseHash,
+  }));
+
+  journal.writeBatch(parked.turnId, sessionId, batch);
+
+  const writtenFiles = parked.files.map((pf) => pf.rel);
+  const synced = parked.files.map((pf) => ({ rel: pf.rel, content: pf.output }));
   pendingA.delete(sessionId);
-  syncSession(sessionId, parked.output, sessions);
-  return parked.rel;
+  syncSession(sessionId, synced, sessions);
+  return writtenFiles;
 }
 
 export function handleAccept(
@@ -50,7 +61,7 @@ export function handleAccept(
   if (committed.length === 0) {
     return sendError(ws, frame.id, 'BAD_REQUEST', 'nothing to accept for this session');
   }
-  noteForNextTurn(frame.sessionId, 'Your previous edit was accepted and is now part of the file.');
+  noteForNextTurn(frame.sessionId, 'Your previous edit was accepted and is now part of the codebase.');
   send(ws, {
     v: PROTOCOL_VERSION,
     id: frame.id,
@@ -71,7 +82,7 @@ export function handleReject(
   const parked = pendingA.get(frame.sessionId);
   if (parked && (frame.turnId === parked.turnId || frame.turnId === '*')) {
     pendingA.delete(frame.sessionId);
-    noteForNextTurn(frame.sessionId, 'Your previous edit was rejected before it was written. The file was never changed.');
+    noteForNextTurn(frame.sessionId, 'Your previous edit was rejected before it was written. No files were changed.');
     if (frame.turnId !== '*') {
       return send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.reverted', turnId: frame.turnId, files: [] });
     }
@@ -80,9 +91,13 @@ export function handleReject(
   if (frame.turnId === '*') {
     const { reverted, refused } = journal.revertSession(frame.sessionId);
     if (reverted.length > 0) {
-      const s = sessions.get(frame.sessionId);
-      if (s) syncSession(frame.sessionId, fs.readFileSync(jail(root, s.anchor.file), 'utf8'), sessions);
-      noteForNextTurn(frame.sessionId, 'All of your previous edits in this session were discarded. The file is back to its original state.');
+      const uniqueFiles = [...new Set(reverted.map((e) => e.file))];
+      const synced = uniqueFiles.map((rel) => ({
+        rel,
+        content: fs.readFileSync(jail(root, rel), 'utf8'),
+      }));
+      syncSession(frame.sessionId, synced, sessions);
+      noteForNextTurn(frame.sessionId, 'All of your previous edits in this session were discarded. Files are back to their original state.');
     }
     if (refused) {
       return sendError(ws, frame.id, 'FILE_CHANGED', refused.reason);
@@ -96,16 +111,20 @@ export function handleReject(
     });
   }
 
-  const entry = journal.get(frame.turnId);
-  if (entry && entry.sessionId !== frame.sessionId) {
+  const entries = journal.getAll(frame.turnId);
+  if (entries.some((e) => e.sessionId !== frame.sessionId)) {
     return sendError(ws, frame.id, 'BAD_REQUEST', 'that turn belongs to a different session');
   }
   try {
-    const reverted = journal.rollback(frame.turnId);
-    const restored = fs.readFileSync(jail(root, reverted.file), 'utf8');
-    syncSession(frame.sessionId, restored, sessions);
-    noteForNextTurn(frame.sessionId, 'Your previous edit was rejected and has been reverted. The file is back to its prior state.');
-    send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.reverted', turnId: frame.turnId, files: [reverted.file] });
+    const revertedEntries = journal.rollbackTurn(frame.turnId);
+    const uniqueFiles = [...new Set(revertedEntries.map((e) => e.file))];
+    const synced = uniqueFiles.map((rel) => ({
+      rel,
+      content: fs.readFileSync(jail(root, rel), 'utf8'),
+    }));
+    syncSession(frame.sessionId, synced, sessions);
+    noteForNextTurn(frame.sessionId, 'Your previous edit was rejected and has been reverted. Files are back to their prior state.');
+    send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.reverted', turnId: frame.turnId, files: uniqueFiles });
   } catch (err) {
     if (err instanceof JournalError) {
       return sendError(ws, frame.id, err.code === 'FILE_CHANGED' ? 'FILE_CHANGED' : 'BAD_REQUEST', err.message);
@@ -125,14 +144,14 @@ export function handlePreviewLost(
   const parked = pendingA.get(frame.sessionId);
   if (!parked || parked.turnId !== frame.turnId) return;
   try {
-    const rel = flushPendingA(frame.sessionId, pendingA, sessions, journal, root);
-    if (!rel) return;
+    const files = flushPendingA(frame.sessionId, pendingA, sessions, journal, root);
+    if (files.length === 0) return;
     send(ws, {
       v: PROTOCOL_VERSION,
       id: frame.id,
       t: 'preview.disk',
       turnId: frame.turnId,
-      files: [rel],
+      files,
       tiers: [],
     });
   } catch (err) {
@@ -158,7 +177,7 @@ export async function handleTurnSubmit(
       ws,
       frame.id,
       'NO_API_KEY',
-      'add a Groq (GROQ_API_KEY) or Gemini (GEMINI_API_KEY) API key to ~/.frex/config.json or environment, then restart the daemon',
+      'No AI provider API key is configured. Click ⚙️ Settings in the FREX bar to add your key.',
     );
   }
   const session = sessions.get(frame.sessionId);
@@ -189,6 +208,7 @@ export async function handleTurnSubmit(
         onDelta: (text) => send(ws, { v: PROTOCOL_VERSION, id: frame.id, t: 'turn.delta', turnId, text }),
       },
       controller.signal,
+      frame.scope ?? 'auto',
     );
     turnId = outcome.turnId;
 
@@ -204,9 +224,11 @@ export async function handleTurnSubmit(
     if (outcome.route === 'A' && outcome.patch.shadowCss) {
       pendingA.set(session.id, {
         turnId: outcome.turnId,
-        rel: session.anchor.file,
-        output: outcome.output,
-        baseHash: outcome.baseHash,
+        files: outcome.fileOutputs.map((fo) => ({
+          rel: fo.file,
+          output: fo.after,
+          baseHash: fo.baseHash,
+        })),
       });
       send(ws, {
         v: PROTOCOL_VERSION,
@@ -214,20 +236,28 @@ export async function handleTurnSubmit(
         t: 'preview.css',
         turnId: outcome.turnId,
         css: outcome.patch.shadowCss,
+        instanceScoped: outcome.instanceScoped,
       });
     }
 
     if (outcome.route === 'B') {
-      const rel = session.anchor.file;
-      const abs = jail(opts.root, rel);
-      journal.write(outcome.turnId, session.id, rel, abs, outcome.output, outcome.baseHash);
-      syncSession(session.id, outcome.output, sessions);
+      const batch = outcome.fileOutputs.map((fo) => ({
+        rel: fo.file,
+        abs: jail(opts.root, fo.file),
+        content: fo.after,
+        expectedSha1: fo.baseHash,
+      }));
+      journal.writeBatch(outcome.turnId, session.id, batch);
+
+      const writtenFiles = outcome.fileOutputs.map((fo) => fo.file);
+      const synced = outcome.fileOutputs.map((fo) => ({ rel: fo.file, content: fo.after }));
+      syncSession(session.id, synced, sessions);
       send(ws, {
         v: PROTOCOL_VERSION,
         id: frame.id,
         t: 'preview.disk',
         turnId: outcome.turnId,
-        files: [rel],
+        files: writtenFiles,
         tiers: outcome.tiers,
       });
     }
@@ -241,7 +271,7 @@ export async function handleTurnSubmit(
     });
     log(
       `[frex] turn ${outcome.turnId.slice(0, 8)} ${outcome.patch.kind} route ${outcome.route} ` +
-        `in=${outcome.usage.inputTokens} cached=${outcome.usage.cacheReadTokens}`,
+        `files=${outcome.fileOutputs.length} in=${outcome.usage.inputTokens} cached=${outcome.usage.cacheReadTokens}`,
     );
   } catch (err) {
     if (err instanceof TurnError) {

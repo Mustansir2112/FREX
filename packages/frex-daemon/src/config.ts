@@ -134,15 +134,21 @@ export function saveRuntimeConfig(runtime: FrexRuntimeConfig): void {
   file.providers = runtime.providers;
   if (runtime.effort) file.effort = runtime.effort;
 
-  // Update legacy top-level keys for backward compatibility
+  // Update or clear legacy top-level keys so deleted keys cannot resurrect on restart
   const groq = runtime.providers.find((p) => p.id === 'groq');
   const gemini = runtime.providers.find((p) => p.id === 'gemini');
-  if (groq?.apiKey) file.groqApiKey = groq.apiKey;
-  if (gemini?.apiKey) file.geminiApiKey = gemini.apiKey;
+  const claude = runtime.providers.find((p) => p.id === 'claude');
+  const openai = runtime.providers.find((p) => p.id === 'openai');
+
+  if (groq?.apiKey) file.groqApiKey = groq.apiKey; else delete file.groqApiKey;
+  if (gemini?.apiKey) file.geminiApiKey = gemini.apiKey; else delete file.geminiApiKey;
+  if (claude?.apiKey) file.anthropicApiKey = claude.apiKey; else delete file.anthropicApiKey;
+  if (openai?.apiKey) file.openaiApiKey = openai.apiKey; else delete file.openaiApiKey;
+  delete file.apiKey;
 
   const dir = path.dirname(configPath());
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(configPath(), JSON.stringify(file, null, 2), 'utf8');
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(configPath(), JSON.stringify(file, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, projectRoot?: string): FrexConfig {

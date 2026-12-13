@@ -134,9 +134,11 @@ try {
     ws.on('error', () => { clearTimeout(timer); resolve(out); });
   });
 
-  check('hello returns the project root', roundTrip[0]?.root?.endsWith(path.join('fixtures', 'broken-app')),
-    roundTrip[0]?.root ?? 'none');
-  check('echo round-trips over the live socket', roundTrip[1]?.payload === 'pong');
+  const helloOk = roundTrip.find((f) => f.t === 'hello.ok');
+  const echoOk = roundTrip.find((f) => f.t === 'echo.ok');
+  check('hello returns the project root', helloOk?.root?.endsWith(path.join('fixtures', 'broken-app')),
+    helloOk?.root ?? 'none');
+  check('echo round-trips over the live socket', echoOk?.payload === 'pong');
 
   console.log(`\n${failures === 0 ? 'PASS' : `FAIL (${failures})`} — full pairing chain`);
 } catch (err) {

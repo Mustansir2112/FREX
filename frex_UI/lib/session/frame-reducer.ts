@@ -8,7 +8,16 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
   switch (frame.t) {
     case 'session.ok':
       if (state.phase !== 'opening' || frame.id !== state.requestId) return state;
-      return { phase: 'ready', selection: state.selection, sessionId: frame.sessionId, range: frame.range, stack: 0 };
+      return {
+        phase: 'ready',
+        selection: state.selection,
+        sessionId: frame.sessionId,
+        range: frame.range,
+        stack: 0,
+        ...(frame.scopeInfo ? { scopeInfo: frame.scopeInfo } : {}),
+        ...(frame.contextFiles ? { contextFiles: frame.contextFiles } : {}),
+        ...(frame.scopeInfo?.canScopeToInstance ? { scope: 'instance' as const } : {}),
+      };
 
     case 'turn.delta':
       if (state.phase !== 'generating' || frame.id !== state.requestId) return state;
@@ -22,6 +31,9 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
         sessionId: state.sessionId,
         range: state.range,
         stack: state.stack,
+        ...(state.scope ? { scope: state.scope } : {}),
+        ...(state.scopeInfo ? { scopeInfo: state.scopeInfo } : {}),
+        ...(state.contextFiles ? { contextFiles: state.contextFiles } : {}),
         prompt: state.prompt,
         turnId: frame.turnId,
         patch: frame.patch,
@@ -37,7 +49,11 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
 
     case 'preview.css':
       if (state.phase !== 'proposed' || frame.turnId !== state.turnId) return state;
-      return { ...state, css: frame.css };
+      return {
+        ...state,
+        css: frame.css,
+        ...(frame.instanceScoped !== undefined ? { instanceScoped: frame.instanceScoped } : {}),
+      };
 
     case 'preview.disk':
       if (state.phase !== 'proposed' || frame.turnId !== state.turnId || state.applied) return state;
@@ -49,12 +65,22 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
 
     case 'turn.committed':
       if (state.phase !== 'proposed' || frame.id !== state.decisionRequestId) return state;
-      return { ...state, decision: 'accepted', decisionRequestId: null, css: null, stack: 0 };
+      return { ...state, decision: 'accepted', decisionRequestId: null, applied: false, css: null, stack: 0 };
 
     case 'turn.reverted':
       if (state.phase !== 'proposed' || frame.id !== state.decisionRequestId) return state;
       if (state.decision === 'discarding') {
         return { ...state, decision: 'discarded', decisionRequestId: null, applied: false, css: null, stack: 0 };
+      }
+      if (!state.applied) {
+        // Rejecting a CSS-only Route A preview does not decrement the on-disk stack
+        return {
+          ...state,
+          decision: 'rejected',
+          decisionRequestId: null,
+          applied: state.stack > 0,
+          css: null,
+        };
       }
       return {
         ...state,
@@ -77,6 +103,9 @@ export function reduceFrame(state: SessionState, frame: ServerFrame): SessionSta
         sessionId: state.phase === 'generating' ? state.sessionId : null,
         range: state.phase === 'generating' ? state.range : null,
         stack: state.phase === 'generating' ? state.stack : 0,
+        ...(state.phase === 'generating' && state.scope ? { scope: state.scope } : {}),
+        ...(state.phase === 'generating' && state.scopeInfo ? { scopeInfo: state.scopeInfo } : {}),
+        ...(state.phase === 'generating' && state.contextFiles ? { contextFiles: state.contextFiles } : {}),
         code: frame.code,
         message: frame.message,
       };
